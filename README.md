@@ -206,3 +206,23 @@ python -m unittest discover -p "test_*.py" -v
 ```
 
 覆盖：拆单规则与守恒、客户真实数据回归、重排 8 层规则、统一入口冒烟、文档缺口专项。
+
+---
+
+## 9. Docker 部署
+
+```bash
+docker build -t workorder-split:latest .
+docker run -d \
+  --name workorder-split \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  --env-file /path/to/workorder-split.env \
+  -v workorder-split-data:/app/.core \
+  workorder-split:latest
+```
+
+服务健康检查地址为 `http://127.0.0.1:8000/health`。镜像不包含任何 `.env`；
+模型密钥、旧工单接口登录信息及其他部署配置必须通过运行环境注入。
+`/app/.core` 保存默认 SQLite 数据，生产部署需要挂载持久卷；使用 PostgreSQL 时仍建议保留
+该目录供 Artifact 和流程状态使用，或通过对应环境变量将各存储路径改到持久卷。
