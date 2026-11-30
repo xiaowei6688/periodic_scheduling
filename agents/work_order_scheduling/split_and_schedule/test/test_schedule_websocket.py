@@ -104,6 +104,35 @@ class _Runtime:
 
 
 class TestScheduleWebSocket(unittest.TestCase):
+    def test_schedule_message_may_be_omitted_or_null(self):
+        payload = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        for message_value in ("omitted", None, ""):
+            with self.subTest(message_value=message_value):
+                runtime = _Runtime()
+                request = {
+                    "type": "work_order_schedule",
+                    "thread_id": f"schedule-message-{message_value}",
+                    "payload": payload,
+                }
+                if message_value != "omitted":
+                    request["message"] = message_value
+                with patch(
+                    "agents.work_order_scheduling.split_and_schedule.tools."
+                    "rework_orders.fetch_existing_orders",
+                    return_value=[],
+                ):
+                    with TestClient(create_app(runtime)) as client:
+                        with client.websocket_connect("/v1/chat/ws") as ws:
+                            ws.send_json(request)
+                            while True:
+                                event = ws.receive_json()
+                                if event["type"] in {"done", "error"}:
+                                    break
+
+                self.assertEqual(event["type"], "done")
+                self.assertNotIn(
+                    "用户补充的业务上下文", runtime.graph_messages[0])
+
     def test_schedule_approval_buttons_use_structured_actions(self):
         html = CHAT_HTML_FILE.read_text(encoding="utf-8")
         self.assertIn("displayArguments?.confirmation", html)

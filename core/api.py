@@ -79,7 +79,7 @@ class WorkOrderScheduleRequest(BaseModel):
     type: Literal["work_order_schedule"]
     payload: dict[str, Any]
     thread_id: str = ""
-    message: str = Field(default="", max_length=2000)
+    message: str | None = Field(default=None, max_length=2000)
     enforce_quota: bool = True
     skip_weekdays: list[int] | None = None
     holidays: list[str] | None = None
@@ -618,7 +618,7 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                         session_id = request.thread_id or session_id
                         turn_id = uuid4().hex
                         internal_id = _scoped_thread_id(subject, session_id)
-                        context_note = request.message.strip()
+                        context_note = (request.message or "").strip()
                         message = (
                             "请处理本次结构化工单排班请求。计划报文已保存在当前会话，"
                             f"请求编号 {turn_id}。请将排班任务交给 split_and_schedule，"
