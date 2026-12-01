@@ -362,6 +362,9 @@ def _build_output(payload: dict, pending, result) -> dict:
             start_date = raw.get("startDate")
             end_date = raw.get("endDate")
 
+        if (old_start, old_end) == (start_date, end_date):
+            continue
+
         if meta:
             desc = f"第 {meta['round']} 轮"
             desc_type = meta["descType"]
@@ -370,7 +373,7 @@ def _build_output(payload: dict, pending, result) -> dict:
         else:
             desc = ""
             desc_type = ""
-            result_txt = result_desc = "未调整"
+            result_txt = result_desc = "已排妥"
 
         job_object = (
             raw.get("cycleParentDeviceName")
@@ -421,5 +424,3 @@ def _build_output(payload: dict, pending, result) -> dict:
         "forceProposals": [_force_proposal_out(p) for p in result.force_proposals],
         "warnings": result.warnings,
     }
-
-

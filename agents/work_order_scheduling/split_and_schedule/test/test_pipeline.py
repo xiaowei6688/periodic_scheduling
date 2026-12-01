@@ -277,6 +277,17 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(chain["nodes"][0]["resultDesc"], "继续影响下一张旧单")
         self.assertEqual(chain["nodes"][1]["resultDesc"], "已排妥")
 
+    def test_old_order_output_only_contains_time_changes(self):
+        payload = json.loads(
+            (APPROVAL_SCENARIOS_DIR / "normal_full.json").read_text(encoding="utf-8"))
+        unchanged = raw_order("unchanged-old")
+        unchanged["startDate"] = "2026-12-31 08:30:00"
+        unchanged["endDate"] = "2026-12-31 09:30:00"
+        result = run_pipeline(payload, [unchanged], enforce_quota=False)
+
+        self.assertEqual(result["entry"], "normal")
+        self.assertEqual(result["oldWorkOrders"], [])
+
     def test_conservation_failure_raises(self):
         # 设备凭空重复 -> verify 不通过 -> 整个流程必须拒绝向下走
         payload = load_payload()
