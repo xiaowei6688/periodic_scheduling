@@ -46,17 +46,29 @@ def _work_obj_name(plan: dict, details: list[dict]) -> str:
     return f"{line}:{names[0]}-{names[-1]}"
 
 
-def _new_order_item(order: dict, detail_map: dict, airports: dict) -> dict:
+def _new_order_item(order: dict, detail_map: dict, airports: dict,
+                    entry: str) -> dict:
     """按新版输出结构，把拆单侧 snake_case 工单转成 camelCase 展示结构。"""
     plan = order.get("plan") or {}
     airport = airports.get(order.get("cycle_airport_guid")) if order.get("cycle_airport_guid") else {}
     details = _detail_items(order, detail_map)
     speciality = plan.get("speciality") or ""
+    inspection_method = order.get("inspection_method")
+    if inspection_method == "2":
+        arrange_status = "人工排期"
+    elif entry == "force_insert" and (
+        order.get("force_inserted")
+        or not order.get("start_date")
+        or not order.get("end_date")
+    ):
+        arrange_status = "待强插"
+    else:
+        arrange_status = "可安排"
     return {
         "workOrderGuid": order.get("work_order_guid"),
         "workOrderNo": order.get("work_order_no"),
         "planGuid": order.get("plan_guid") or plan.get("planGuid"),
-        "inspectionMethod": order.get("inspection_method"),
+        "inspectionMethod": inspection_method,
         "orderSource": order.get("order_source") or "5",
         "workOrderStatus": order.get("work_order_status"),
         "cycleAirportGuid": order.get("cycle_airport_guid"),
@@ -73,6 +85,7 @@ def _new_order_item(order: dict, detail_map: dict, airports: dict) -> dict:
         "workNatureSub": plan.get("workNatureSub"),
         "parentDeviceNum": order.get("parent_device_num"),
         "secondNum": order.get("second_num"),
+        "arrangeStatus": arrange_status,
         "capacityLimit": order.get("capacity_limit"),
         "scheduleStatus": order.get("schedule_status"),
         "scheduleReason": order.get("schedule_reason"),
@@ -267,7 +280,7 @@ def _build_output(payload: dict, pending, result) -> dict:
     plan_orders: dict[str, list[dict]] = defaultdict(list)
     for order in result.new_orders_out:
         plan_orders[str(order.get("plan_guid") or "")].append(
-            _new_order_item(order, detail_map, airports))
+            _new_order_item(order, detail_map, airports, result.entry))
 
     strategies_out = []
     total_plans = 0

@@ -151,6 +151,25 @@ class TestPipeline(unittest.TestCase):
                 self.assertEqual(view["approveLabel"], expected["approveLabel"])
                 self.assertEqual(view["rejectLabel"], "取消")
 
+                work_orders = [
+                    order
+                    for strategy in result["planStrategyList"]
+                    for plan in strategy["planList"]
+                    for order in plan["workOrders"]
+                ]
+                self.assertTrue(work_orders)
+                for order in work_orders:
+                    if order["inspectionMethod"] == "2":
+                        self.assertEqual(order["arrangeStatus"], "人工排期")
+                    elif expected["entry"] == "forceInsert" and (
+                        order["forceInserted"]
+                        or not order["startDate"]
+                        or not order["endDate"]
+                    ):
+                        self.assertEqual(order["arrangeStatus"], "待强插")
+                    else:
+                        self.assertEqual(order["arrangeStatus"], "可安排")
+
                 if expected["entry"] == "insertRework":
                     self.assertEqual(result["impactChains"]["stats"]["roundCounts"], [2])
                     self.assertEqual(result["impactChains"]["stats"]["updatedOldCount"], 2)
