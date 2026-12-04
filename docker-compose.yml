@@ -1,0 +1,25 @@
+services:
+  workorder-split:
+    image: "${WORKORDER_IMAGE:-workorder-split:latest}"
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    ports:
+      - "${WORKORDER_PORT:-8000}:8000"
+    volumes:
+      - workorder-split-data:/app/.core
+    cpus: "${WORKORDER_CPUS:-2.0}"
+    mem_limit: "${WORKORDER_MEMORY:-2g}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "${WORKORDER_LOG_MAX_SIZE:-20m}"
+        max-file: "${WORKORDER_LOG_MAX_FILES:-5}"
+
+volumes:
+  workorder-split-data:
+    name: "${WORKORDER_DATA_VOLUME:-workorder-split-data}"

@@ -211,6 +211,26 @@ python -m unittest discover -p "test_*.py" -v
 
 ## 9. Docker 部署
 
+推荐使用 Docker Compose。部署前在项目根目录准备 `.env`，然后执行：
+
+```bash
+docker compose up -d --build
+docker compose ps
+docker compose logs -f --tail=200 workorder-split
+```
+
+默认监听宿主机 `8000` 端口，限制为 2 核 CPU、2 GB 内存，并将 `/app/.core`
+持久化到命名卷。可在启动命令前覆盖部署参数，例如：
+
+```bash
+WORKORDER_PORT=8080 WORKORDER_CPUS=4 WORKORDER_MEMORY=4g docker compose up -d --build
+```
+
+停止服务使用 `docker compose down`。该命令不会删除持久卷；除非明确需要清空服务数据，
+否则不要使用 `docker compose down -v`。
+
+也可以不使用 Compose，直接运行容器：
+
 ```bash
 docker build -t workorder-split:latest .
 docker run -d \
