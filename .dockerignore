@@ -21,6 +21,7 @@ htmlcov
 .codex
 .aws
 .core
+.uv_cache
 
 out
 mock_data
