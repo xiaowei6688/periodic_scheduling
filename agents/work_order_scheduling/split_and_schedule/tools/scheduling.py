@@ -439,7 +439,7 @@ def _confirmation_view(result: dict) -> dict[str, Any]:
             "key": "modify_time",
             "label": modify_label,
             "action": "reject",
-            "comment": "修改时间",
+            "comment": "请使用左侧底部的“修改需求”修改时间后重新提交。",
         })
     actions.append({
         "key": "cancel",
@@ -505,4 +505,3 @@ __all__ = [
     "prepare_rework_set",
     "schedule_work_orders",
 ]
-

@@ -303,7 +303,8 @@ class TestAgentTools(unittest.TestCase):
             {"key": "approve", "label": "确认强插",
              "action": "approve", "comment": ""},
             {"key": "modify_time", "label": "修改时间",
-             "action": "reject", "comment": "修改时间"},
+             "action": "reject",
+             "comment": "请使用左侧底部的“修改需求”修改时间后重新提交。"},
             {"key": "cancel", "label": "取消",
              "action": "reject", "comment": ""},
         ])

@@ -173,6 +173,9 @@ for (const button of confirmation.actions) {
 | `reworked` | 确认创建并更新旧单、取消 |
 | `force_insert` | 确认强插、修改时间、取消 |
 
+`force_insert` 中点击“修改时间”后，后端会根据该 action 的 `comment` 提醒用户：
+“请使用左侧底部的‘修改需求’修改时间后重新提交。”
+
 ### 3.5 `resumed`
 
 审批决定已接收，服务端正在继续执行，无额外业务字段。
