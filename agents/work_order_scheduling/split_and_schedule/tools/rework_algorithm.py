@@ -172,6 +172,7 @@ def canonicalize(order: dict) -> dict:
             "pre_end": order.get("pre_end_date"),
             "start": order.get("start_date"),
             "end": order.get("end_date"),
+            "real_start": order.get("real_start_date"),
             "source": "existing",
             "status": str(order.get("work_order_status") or ""),
             "order_source": raw.get("orderSource"),
@@ -222,9 +223,12 @@ def movable_window(order: dict, global_start: str, global_end: str) -> tuple[str
     - 新工单：计划窗口 pre_start ~ pre_end
     - 旧工单：数据里若带自身的 pre 窗口就用它；没有则退回本次重排整体范围
     """
-    start = order.get("pre_start") or order.get("start") or global_start
-    end = order.get("pre_end") or order.get("end") or global_end
-    return start, end
+    start = parse_dt(order.get("pre_start") or order.get("start") or global_start)
+    end = parse_dt(order.get("pre_end") or order.get("end") or global_end)
+    floor = parse_dt(global_start)
+    if start is None or end is None or floor is None:
+        return global_start, global_end
+    return dt_str(max(start, floor)), dt_str(end)
 
 
 # ================================================================ 排班日历（L5）
@@ -415,7 +419,8 @@ def categorize_old(orders: list[dict], window_start: str, window_end: str) -> Ca
 
     规则（接口说明 5.2）：
       - 变电（sms）历史工单保持固定占用，不重排
-      - 状态 9 且非变电 → 可重排（且预执行窗口须与请求范围相交）
+      - 状态 9、非变电且 realStartDate 为空 → 可重排
+      - realStartDate 非空或变电 → 固定占用，不重排
       - 状态 8/12/16 → 固定占用（16 只有预计时长>0 才占位）
       - 状态 16 且预计时长<=0 → 不占位
     """
@@ -426,10 +431,12 @@ def categorize_old(orders: list[dict], window_start: str, window_end: str) -> Ca
             continue  # 人工走 L8，不在此处
         status = order["status"]
         speciality = order.get("speciality") or ""
-        if status == STATUS_QUEUED and speciality != "sms":
+        if status == STATUS_QUEUED and speciality != "sms" and not order.get("real_start"):
             if _window_intersects(order, window_start, window_end):
                 result.reworkable.append(order)
             # 预执行窗口与请求范围不相交：不进入本次任务，也不占本次日历
+        elif status == STATUS_QUEUED and order.get("real_start"):
+            result.fixed.append(order)
         elif status in STATUS_FIXED:
             if status == "16" and order["seconds"] <= 0:
                 continue  # 16 无时长不占位
@@ -794,7 +801,11 @@ def rework(new_orders: list[dict], old_orders: list[dict],
 
     # ---- L2：旧单分类
     old_airport = [canonicalize(o) for o in old_orders if canonicalize(o)["inspection"] == INSPECTION_AIRPORT]
-    manual_old = [canonicalize(o) for o in old_orders if canonicalize(o)["inspection"] == INSPECTION_MANUAL]
+    manual_old = [
+        canonicalize(o) for o in old_orders
+        if canonicalize(o)["inspection"] == INSPECTION_MANUAL
+        and not canonicalize(o).get("real_start")
+    ]
     cat = categorize_old(old_airport, window_start, window_end)
     result.fixed_count = len(cat.fixed)
     result.reworkable_count = len(cat.reworkable)

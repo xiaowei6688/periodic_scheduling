@@ -13,7 +13,13 @@ from .tools.rework_orders import (
     ReworkSet,
     build_rework_set,
 )
-from .tools.split_work_orders import month_window, schedule_reference_date, split_all, verify
+from .tools.split_work_orders import (
+    month_window,
+    schedule_day_start,
+    schedule_reference_date,
+    split_all,
+    verify,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +34,8 @@ def split_pipeline_input(
     problems = verify(results)
     if problems:
         raise ValueError("拆单守恒校验失败：" + "；".join(problems))
-    window_start, window_end = month_window(reference_date)
+    _, window_end = month_window(reference_date)
+    window_start = schedule_day_start(reference_date)
     return orders, details, window_start, window_end
 
 
@@ -40,8 +47,9 @@ def prepare_pipeline_orders(
     existing_rows: Optional[list[dict]],
 ) -> ReworkSet:
     """获取、筛选并合并已有工单。"""
+    query_start, _ = month_window(window_start)
     rows = (
-        rework_orders.fetch_existing_orders(window_start, window_end)
+        rework_orders.fetch_existing_orders(query_start, window_end)
         if existing_rows is None else existing_rows
     )
     return build_rework_set(

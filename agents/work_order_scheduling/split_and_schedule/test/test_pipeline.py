@@ -48,6 +48,8 @@ class TestPipeline(unittest.TestCase):
         template = strategy["planList"][0]
         plans = []
         for suffix, start, end in (
+            ("past", "2026-11-01 00:00:00", "2026-11-10 23:59:59"),
+            ("spanning-today", "2026-11-01 00:00:00", "2026-11-30 23:59:59"),
             ("inside", "2026-11-20 00:00:00", "2026-11-30 23:59:59"),
             ("cross", "2026-11-20 00:00:00", "2026-12-15 23:59:59"),
             ("future", "2026-12-01 00:00:00", "2026-12-15 23:59:59"),
@@ -70,8 +72,17 @@ class TestPipeline(unittest.TestCase):
 
         self.assertEqual(
             {order["plan_guid"] for order in orders},
-            {"month-plan-inside", "month-plan-cross"},
+            {"month-plan-spanning-today", "month-plan-inside", "month-plan-cross"},
         )
+        spanning_orders = [
+            order for order in orders
+            if order["plan_guid"] == "month-plan-spanning-today"
+        ]
+        self.assertTrue(spanning_orders)
+        self.assertTrue(all(
+            order["pre_start_date"] == "2026-11-15 00:00:00"
+            for order in spanning_orders
+        ))
         cross_orders = [
             order for order in orders if order["plan_guid"] == "month-plan-cross"
         ]
@@ -241,14 +252,14 @@ class TestPipeline(unittest.TestCase):
         out = run_pipeline(load_payload(), [raw_order("old-1")])
         self.assertEqual(set(out), {"planSetInfo", "planStrategyList", "oldWorkOrders",
                                     "impactChains", "entry", "forceProposals", "warnings"})
-        # 计划包 2（planStrategyList 条数）/ 计划 7（planList 总数）/ 新工单 16 / 明细 78；旧工单 1 条平级放
+        # 计划包 2（planStrategyList 条数）/ 计划 7（planList 总数）/ 新工单 16 / 明细 78
         ps = out["planSetInfo"]
         self.assertEqual((ps["planPackageCount"], ps["planCount"], ps["workOrderCount"]), (2, 7, 16))
         new_orders = [o for s in out["planStrategyList"] for p in s["planList"]
                       for o in p.get("workOrders", [])]
         self.assertEqual(len(new_orders), 16)
         self.assertEqual(sum(len(o.get("details", [])) for o in new_orders), 78)
-        self.assertEqual(len(out["oldWorkOrders"]), 1)
+        self.assertEqual(out["oldWorkOrders"], [])
         self.assertIn(out["entry"], {"normal", "insert_rework", "force_insert"})
 
     def test_old_order_output_preserves_non_time_fields(self):

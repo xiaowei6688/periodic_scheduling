@@ -123,6 +123,41 @@ class TestLayer2(unittest.TestCase):
         cat = categorize_old(orders, *DEFAULT_WINDOW)
         self.assertEqual([o["guid"] for o in cat.reworkable], ["b"])
 
+    def test_started_status9_is_fixed(self):
+        started = old_order(
+            "started", 3600, "2026-12-07 08:30:00", "2026-12-07 09:30:00", "9",
+            real_start_date="2026-12-07 08:35:00",
+        )
+        cat = categorize_old([canonicalize(started)], *DEFAULT_WINDOW)
+        self.assertEqual([o["guid"] for o in cat.fixed], ["started"])
+        self.assertEqual(cat.reworkable, [])
+
+    def test_started_status9_keeps_occupying_its_original_slot(self):
+        window = ("2026-12-07 00:00:00", "2026-12-07 23:59:59")
+        started = old_order(
+            "started", 32400,
+            "2026-12-07 08:30:00", "2026-12-07 17:30:00", "9",
+            real_start_date="2026-12-07 08:35:00",
+        )
+        incoming = new_order(
+            "incoming", 3600, *window, tp="08:30:00-17:30:00",
+        )
+        result = rework([incoming], [started], *window, enforce_quota=False)
+        self.assertEqual(result.entry, "force_insert")
+        self.assertEqual(result.changed_old_orders, [])
+        self.assertEqual(result.update_orders, [])
+
+    def test_schedule_window_never_uses_a_past_day(self):
+        order = new_order(
+            "today-or-later", 3600,
+            "2026-12-01 00:00:00", "2026-12-10 23:59:59",
+        )
+        result = rework(
+            [order], [], "2026-12-07 00:00:00", "2026-12-31 23:59:59",
+            enforce_quota=False,
+        )
+        self.assertGreaterEqual(result.new_placements[0]["start"], "2026-12-07 00:00:00")
+
     def test_status16_zero_seconds_not_occupied(self):
         orders = [canonicalize(old_order("z", 0, "2026-12-01 08:00:00", "2026-12-01 08:00:00", "16"))]
         cat = categorize_old(orders, *DEFAULT_WINDOW)

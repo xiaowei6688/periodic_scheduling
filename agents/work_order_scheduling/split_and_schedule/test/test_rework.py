@@ -82,7 +82,7 @@ class TestFilter(unittest.TestCase):
 
 class TestNormalize(unittest.TestCase):
     def test_field_mapping(self):
-        got = normalize_existing(raw_order())
+        got = normalize_existing(raw_order(realStartDate="2026-10-01 08:35:00"))
         self.assertEqual(got["work_order_guid"], "tms_2026_aaa")
         self.assertEqual(got["cycle_airport_guid"], "ap-a")
         self.assertEqual(got["second_num"], 5760)
@@ -91,6 +91,7 @@ class TestNormalize(unittest.TestCase):
         self.assertEqual(got["source"], "existing")
         self.assertEqual(got["airport_model"], "jc_03")
         self.assertEqual(got["voltage_level"], "AC500kV")
+        self.assertEqual(got["real_start_date"], "2026-10-01 08:35:00")
 
     def test_time_format_normalized(self):
         got = normalize_existing(raw_order(startDate="2026-10-01T08:30:00",

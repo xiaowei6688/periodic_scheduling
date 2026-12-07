@@ -824,6 +824,19 @@ def month_window(reference_date: date | datetime | str | None = None) -> tuple[s
     )
 
 
+def schedule_day_start(reference_date: date | datetime | str | None = None) -> str:
+    """返回业务当天零点；生产默认使用上海时区。"""
+    if reference_date is None:
+        current = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    elif isinstance(reference_date, datetime):
+        current = reference_date.date()
+    elif isinstance(reference_date, date):
+        current = reference_date
+    else:
+        current = datetime.strptime(str(reference_date)[:10], "%Y-%m-%d").date()
+    return f"{current:%Y-%m-%d} 00:00:00"
+
+
 def schedule_reference_date(payload: dict, reference_date=None):
     """生产使用当前月；测试报文可用内部字段固定参考月份。"""
     return reference_date or payload.get("_scheduleReferenceDate")
@@ -847,11 +860,12 @@ def split_all(payload: dict, ledgers: Optional[Ledgers] = None,
     ledgers = ledgers or Ledgers.from_payload(payload)
     reference_date = schedule_reference_date(payload, reference_date)
     month_start, month_end = month_window(reference_date)
+    active_start = max(month_start, schedule_day_start(reference_date))
     strategies = {s["planStrategyGuid"]: s for s in payload.get("planStrategyList") or []}
     logger.info("拆单开始 计划包=%s 机场=%s", len(strategies), len(ledgers.airports))
     results: list[PlanSplitResult] = []
     for plan in iterate_plans(payload):
-        active_plan = _plan_in_month(plan, month_start, month_end)
+        active_plan = _plan_in_month(plan, active_start, month_end)
         if active_plan is None:
             continue
         strategy = strategies.get(plan.get("planStrategyGuid") or "")

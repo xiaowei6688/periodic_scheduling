@@ -35,6 +35,7 @@ from ...shared import ApiError, get_shared_client, schedule_settings
 from .split_work_orders import (
     INSPECTION_AIRPORT,
     month_window,
+    schedule_day_start,
     schedule_reference_date,
     split_all,
     verify,
@@ -172,6 +173,7 @@ def normalize_existing(raw: dict) -> dict:
         "second_num": raw.get("secondNum"),
         "start_date": start,
         "end_date": end,
+        "real_start_date": _parse_dt(raw.get("realStartDate")),
         # 可调整窗口：接口补齐 preStartDate/preEndDate 后自动生效；
         # 未提供时保持 null，重排以 start_date / end_date 作为现状基准
         "pre_start_date": _parse_dt(raw.get("preStartDate")),
@@ -274,11 +276,12 @@ def collect_rework_set(payload: dict, existing_rows: Optional[list[dict]] = None
     problems = verify(results)
     if problems:
         raise ValueError("拆单守恒校验失败：" + "；".join(problems))
-    window_start, window_end = month_window(reference_date)
+    query_start, window_end = month_window(reference_date)
+    window_start = schedule_day_start(reference_date)
     logger.info("拆单完成 工单=%s 明细=%s 窗口=%s ~ %s",
                 len(orders), len(details), window_start, window_end)
     if existing_rows is None:
-        existing_rows = fetch_existing_orders(window_start, window_end)
+        existing_rows = fetch_existing_orders(query_start, window_end)
     elif save_existing:
         save_existing = None
     if save_existing:
