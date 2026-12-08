@@ -245,7 +245,7 @@ def _impact_chains(payload: dict, pending, result) -> dict:
             "nodes": nodes,
             "completed": completed,
             "allPlacedWithinWindow": all_within_allowed,
-            "result": "连续重排成功" if completed else "连续重排失败",
+            "result": "连续重排成功" if completed else "机场正常作业额度不足",
         })
 
     direct = len(chains)
