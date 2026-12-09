@@ -20,7 +20,7 @@ python -m unittest discover -p "test_*.py" -v    # 全量回归
 鉴权失败时重新登录后重试一次。`MAIN_CYCLE_TOKEN` 仅作为未配置登录账号时的兼容回退；
 同名进程环境变量优先于 `.env`，该文件已被 Git 忽略。
 可选 `MAIN_CYCLE_BASE`（默认 `http://10.10.2.101:8000`）、
-`MAIN_CYCLE_AUTH_HEADER`（默认 `zxhc-auth`）和 `MAIN_CYCLE_TIMEOUT_SECONDS`（默认 30）。
+`MAIN_CYCLE_AUTH_HEADER`（默认 `zxhc-auth`）和 `MAIN_CYCLE_TIMEOUT_SECONDS`（默认 600 秒）。
 接口连接与鉴权统一放在 `agents/work_order_scheduling/shared/`，离线传入旧工单列表时无需配置。
 
 前端一键排班通过 `/v1/chat/ws` 发送结构化消息：

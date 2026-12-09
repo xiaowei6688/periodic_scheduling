@@ -47,12 +47,12 @@ def _work_obj_name(plan: dict, details: list[dict]) -> str:
 
 
 def _new_order_item(order: dict, detail_map: dict, airports: dict,
-                    entry: str) -> dict:
+                    plan_set: dict, entry: str) -> dict:
     """按新版输出结构，把拆单侧 snake_case 工单转成 camelCase 展示结构。"""
     plan = order.get("plan") or {}
     airport = airports.get(order.get("cycle_airport_guid")) if order.get("cycle_airport_guid") else {}
     details = _detail_items(order, detail_map)
-    speciality = plan.get("speciality") or ""
+    speciality = plan_set.get("speciality") or ""
     inspection_method = order.get("inspection_method")
     if inspection_method == "2":
         arrange_status = "人工排期"
@@ -81,8 +81,8 @@ def _new_order_item(order: dict, detail_map: dict, airports: dict,
         "cycleCnt": plan.get("cycleCnt"),
         "oneDay": plan.get("oneDay"),
         "cycleVoltageLevel": plan.get("voltageLevel"),
-        "workNature": plan.get("workNature"),
-        "workNatureSub": plan.get("workNatureSub"),
+        "workNature": plan_set.get("workNature"),
+        "workNatureSub": plan_set.get("workNatureSub"),
         "parentDeviceNum": order.get("parent_device_num"),
         "secondNum": order.get("second_num"),
         "arrangeStatus": arrange_status,
@@ -273,6 +273,7 @@ def _impact_chains(payload: dict, pending, result) -> dict:
 def _build_output(payload: dict, pending, result) -> dict:
     """按输入报文格式回组：工单按计划嵌套到 planList，旧工单平级另放。"""
     airports = {str(a.get("airportGuid")): a for a in payload.get("airports") or []}
+    plan_set = payload.get("planSetInfo") or {}
     detail_map: dict[str, list[dict]] = defaultdict(list)
     for detail in pending.details:
         detail_map[detail["work_order_guid"]].append(detail)
@@ -280,7 +281,7 @@ def _build_output(payload: dict, pending, result) -> dict:
     plan_orders: dict[str, list[dict]] = defaultdict(list)
     for order in result.new_orders_out:
         plan_orders[str(order.get("plan_guid") or "")].append(
-            _new_order_item(order, detail_map, airports, result.entry))
+            _new_order_item(order, detail_map, airports, plan_set, result.entry))
 
     strategies_out = []
     total_plans = 0
@@ -291,6 +292,11 @@ def _build_output(payload: dict, pending, result) -> dict:
         for plan in strategy.get("planList") or []:
             orders = plan_orders.get(str(plan.get("planGuid") or ""), [])
             plan_out = dict(plan)
+            plan_out.update({
+                "speciality": plan_set.get("speciality"),
+                "workNature": plan_set.get("workNature"),
+                "workNatureSub": plan_set.get("workNatureSub"),
+            })
             plan_out["workOrders"] = orders
             plan_out["workOrderCount"] = len(orders)
             plan_list_out.append(plan_out)

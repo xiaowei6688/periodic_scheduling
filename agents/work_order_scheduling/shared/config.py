@@ -50,7 +50,7 @@ class MainCycleSettings:
     basic_auth: str
     auth_header: str
     token: str
-    timeout_seconds: float = 30.0
+    timeout_seconds: float = 600.0
     login_path: str = "/api/zxhc-system/product/apiLogin"
     tenant_id: str = ""
     username: str = ""
@@ -66,7 +66,7 @@ class MainCycleSettings:
         def value(name: str, default: str = "") -> str:
             return os.getenv(name, str(local_env.get(name) or default)).strip()
 
-        timeout = float(value("MAIN_CYCLE_TIMEOUT_SECONDS", "30"))
+        timeout = float(value("MAIN_CYCLE_TIMEOUT_SECONDS", "600"))
         if timeout <= 0:
             raise ValueError("MAIN_CYCLE_TIMEOUT_SECONDS 必须大于 0")
         login_path = value(

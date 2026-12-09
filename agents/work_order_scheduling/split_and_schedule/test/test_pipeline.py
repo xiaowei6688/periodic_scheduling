@@ -262,6 +262,44 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(out["oldWorkOrders"], [])
         self.assertIn(out["entry"], {"normal", "insert_rework", "force_insert"})
 
+    def test_new_orders_use_plan_set_profession_and_work_nature(self):
+        payload = load_payload()
+        payload["_scheduleReferenceDate"] = "2026-11-01"
+        payload["planSetInfo"].update({
+            "speciality": "dms",
+            "workNature": "101",
+            "workNatureSub": "d-rcxs",
+        })
+
+        out = run_pipeline(payload, [], enforce_quota=False)
+
+        new_orders = [
+            order
+            for strategy in out["planStrategyList"]
+            for plan in strategy["planList"]
+            for order in plan["workOrders"]
+        ]
+        plans = [
+            plan
+            for strategy in out["planStrategyList"]
+            for plan in strategy["planList"]
+        ]
+        self.assertTrue(plans)
+        self.assertTrue(all(
+            plan["speciality"] == "dms"
+            and plan["workNature"] == "101"
+            and plan["workNatureSub"] == "d-rcxs"
+            for plan in plans
+        ))
+        self.assertTrue(new_orders)
+        self.assertTrue(all(
+            order["professionalCategory"] == "dms"
+            and order["sortType"] == "3"
+            and order["workNature"] == "101"
+            and order["workNatureSub"] == "d-rcxs"
+            for order in new_orders
+        ))
+
     def test_old_order_output_preserves_non_time_fields(self):
         payload = json.loads(
             (APPROVAL_SCENARIOS_DIR / "reworked_full.json").read_text(encoding="utf-8"))
