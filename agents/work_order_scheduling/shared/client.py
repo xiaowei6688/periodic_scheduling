@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import json
+import logging
 import threading
 import time
 from typing import Any
@@ -10,6 +11,8 @@ from urllib.request import Request, urlopen
 
 from .auth import ApiError, basic_auth_header, token_auth_headers
 from .config import MainCycleSettings
+
+logger = logging.getLogger(__name__)
 
 
 class _HttpStatusError(ApiError):
@@ -42,6 +45,8 @@ class MainCycleClient:
         if missing:
             raise ApiError(f"缺少周期工单登录配置：{', '.join(missing)}")
 
+        logger.info("周期工单登录开始 tenant=%s user=%s",
+                    self.settings.tenant_id, self.settings.username)
         result = self._send(
             self.settings.login_path,
             {
@@ -73,6 +78,7 @@ class MainCycleClient:
 
         token = str(data["access_token"]).strip()
         refresh_ahead = min(60.0, max(1.0, expires_in * 0.1))
+        logger.info("周期工单登录成功 token有效期=%ss", int(expires_in))
         return token, time.monotonic() + max(1.0, expires_in - refresh_ahead)
 
     def _token(self, *, rejected_token: str | None = None) -> str:
@@ -132,6 +138,12 @@ class MainCycleClient:
         headers: dict[str, str],
     ) -> dict:
         url = self.settings.base_url + "/" + path.lstrip("/")
+        started_at = time.monotonic()
+        logger.info(
+            "周期工单接口请求开始 path=%s page=%s size=%s timeout=%ss",
+            path, payload.get("current"), payload.get("size"),
+            self.settings.timeout_seconds,
+        )
         request = Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -143,14 +155,23 @@ class MainCycleClient:
                 result = json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
+            logger.error("周期工单接口HTTP失败 path=%s status=%s elapsed=%.3fs",
+                         path, exc.code, time.monotonic() - started_at)
             raise _HttpStatusError(
                 exc.code, f"HTTP {exc.code} {url} -> {detail}") from exc
         except (URLError, TimeoutError) as exc:
+            logger.error("周期工单接口连接失败 path=%s elapsed=%.3fs error=%s",
+                         path, time.monotonic() - started_at, exc)
             raise ApiError(f"连接失败 {url}: {exc}") from exc
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.error("周期工单接口响应解析失败 path=%s elapsed=%.3fs",
+                         path, time.monotonic() - started_at)
             raise ApiError(f"接口返回无效 JSON: {url}") from exc
         if not isinstance(result, dict):
             raise ApiError(f"接口返回格式错误: {url}")
+        logger.info("周期工单接口请求完成 path=%s page=%s code=%s elapsed=%.3fs",
+                    path, payload.get("current"), result.get("code"),
+                    time.monotonic() - started_at)
         return result
 
 

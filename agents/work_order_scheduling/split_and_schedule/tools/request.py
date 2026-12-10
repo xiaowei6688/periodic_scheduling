@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
@@ -25,6 +27,7 @@ from .scheduling import (
 )
 
 REQUEST_NAMESPACE = "work_order_schedule"
+logger = logging.getLogger(__name__)
 
 
 def _make_schedule_request_tool(store: WorkflowStateStore | None = None):
@@ -39,6 +42,13 @@ def _make_schedule_request_tool(store: WorkflowStateStore | None = None):
         payload = data["payload"]
         _check_payload(payload)
         context: dict[str, Any] = {"payload": payload}
+        plan_set = payload.get("planSetInfo") or {}
+        logger.info(
+            "排班请求开始 thread=%s request=%s planSet=%s plans=%s",
+            thread_id, request_id, plan_set.get("planSetGuid"),
+            sum(len(item.get("planList") or [])
+                for item in payload.get("planStrategyList") or []),
+        )
 
         @tool("validate_and_split_schedule_plans")
         def validate_and_split() -> dict[str, int]:
@@ -115,8 +125,28 @@ def _make_schedule_request_tool(store: WorkflowStateStore | None = None):
             with_progress(inspect_outcome, title="判定排班结果"),
             with_progress(assemble_result, title="整理排班方案"),
         )
-        for stage in stages:
-            stage.invoke({}, config=config)
+        started_at = time.monotonic()
+        try:
+            for stage in stages:
+                stage_started_at = time.monotonic()
+                logger.info("排班阶段开始 thread=%s request=%s stage=%s",
+                            thread_id, request_id, stage.name)
+                stage_result = stage.invoke({}, config=config)
+                logger.info(
+                    "排班阶段完成 thread=%s request=%s stage=%s elapsed=%.3fs result=%s",
+                    thread_id, request_id, stage.name,
+                    time.monotonic() - stage_started_at, stage_result,
+                )
+        except Exception:
+            logger.exception("排班请求失败 thread=%s request=%s elapsed=%.3fs",
+                             thread_id, request_id,
+                             time.monotonic() - started_at)
+            raise
+        logger.info(
+            "排班请求完成 thread=%s request=%s entry=%s elapsed=%.3fs",
+            thread_id, request_id, context["output"].get("entry"),
+            time.monotonic() - started_at,
+        )
         return context["output"]
 
     wrapped = StructuredTool.from_function(
