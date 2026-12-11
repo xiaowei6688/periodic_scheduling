@@ -337,14 +337,33 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(result["entry"], "normal")
         self.assertEqual(result["oldWorkOrders"], [])
 
-    def test_conservation_failure_raises(self):
-        # 设备凭空重复 -> verify 不通过 -> 整个流程必须拒绝向下走
+    def test_duplicate_strategy_devices_are_deduplicated_with_warning(self):
         payload = load_payload()
+        payload["_scheduleReferenceDate"] = "2026-11-01"
         payload["planStrategyList"][0]["deviceList"] = (
             payload["planStrategyList"][0]["deviceList"] * 2)
-        with self.assertRaises(ValueError) as ctx:
-            run_pipeline(payload, [])
-        self.assertIn("守恒", str(ctx.exception))
+
+        result = run_pipeline(payload, [], enforce_quota=False)
+
+        affected_plans = result["planStrategyList"][0]["planList"]
+        self.assertTrue(affected_plans)
+        for plan in affected_plans:
+            device_guids = [
+                detail["deviceGuid"]
+                for order in plan["workOrders"]
+                for detail in order["details"]
+            ]
+            self.assertEqual(len(device_guids), len(set(device_guids)))
+        reasons = [
+            order["scheduleReason"]
+            for plan in affected_plans
+            for order in plan["workOrders"]
+            if order.get("scheduleReason")
+        ]
+        self.assertTrue(any(
+            "策略设备清单存在重复设备，已按设备GUID保留第一条" in reason
+            for reason in reasons
+        ))
 
 
 if __name__ == "__main__":

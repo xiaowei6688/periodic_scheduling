@@ -238,6 +238,7 @@ class PlanSplitResult:
     removed_channel: list[str] = field(default_factory=list)
     unmapped: list[str] = field(default_factory=list)
     manual_devices: list[str] = field(default_factory=list)
+    duplicate_devices: dict[str, dict] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- 台账访问
@@ -417,10 +418,21 @@ def query_strategy_devices(plan: dict, strategy: dict,
     assignments: list[DeviceAssignment] = []
 
     rows: list[dict] = []
+    first_items: dict[str, dict] = {}
     for index, item in enumerate(strategy.get("deviceList") or []):
         tower_guid = item.get("jobObjectDeviceGuid")
         if not tower_guid:
             continue
+        if tower_guid in first_items:
+            first_item = first_items[tower_guid]
+            duplicate = result.duplicate_devices.setdefault(tower_guid, {
+                "device_guid": tower_guid,
+                "device_name": first_item.get("jobObjectDeviceName") or tower_guid,
+                "count": 1,
+            })
+            duplicate["count"] += 1
+            continue
+        first_items[tower_guid] = item
         rows.append(_tower_from_device_item(item, line_guid, index))
     rows.sort(key=_device_order)
 
@@ -443,7 +455,41 @@ def query_strategy_devices(plan: dict, strategy: dict,
             raw=tower.get("raw") or {},
         ))
     result.total_devices = len(assignments)
+    if result.duplicate_devices:
+        duplicates = list(result.duplicate_devices.values())
+        logger.warning(
+            "策略设备清单已去重 计划=%s 策略=%s 重复设备数=%s 示例=%s",
+            plan.get("planNo"), strategy.get("planStrategyGuid"),
+            len(duplicates), duplicates[:10],
+        )
     return assignments
+
+
+def _duplicate_warning(
+    devices: list[DeviceAssignment],
+    duplicate_devices: dict[str, dict],
+) -> str | None:
+    """返回当前工单所含重复设备的拆分提示。"""
+    entries = [
+        duplicate_devices[device.device_guid]
+        for device in devices
+        if device.device_guid in duplicate_devices
+    ]
+    if not entries:
+        return None
+    details = "、".join(
+        f"{item['device_name']}（{item['device_guid']}，原始记录{item['count']}条）"
+        for item in entries
+    )
+    return f"策略设备清单存在重复设备，已按设备GUID保留第一条：{details}"
+
+
+def _append_schedule_reason(order: dict, reason: str | None) -> None:
+    if not reason:
+        return
+    existing = str(order.get("schedule_reason") or "").strip()
+    order["schedule_reason"] = f"{existing}；{reason}" if existing else reason
+    order["schedule_status"] = "1"
 
 
 def filter_plan_devices(plan: dict, assignments: list[DeviceAssignment],
@@ -741,6 +787,10 @@ def prepare_plan(plan: dict, strategy: dict, ledgers: Ledgers,
     # ③ 人工：同计划合一张（Java 6211 在 plan 循环内立即生成）
     if manual:
         result.manual_order, result.manual_details = build_manual_order(plan, manual)
+        _append_schedule_reason(
+            result.manual_order,
+            _duplicate_warning(manual, result.duplicate_devices),
+        )
 
     return result
 
@@ -793,6 +843,10 @@ def emit_orders(results: list[PlanSplitResult], ledgers: Ledgers
             selected = [task.devices[i] for i in slice_.indices]
             order = build_order(result.plan, selected, airport, task.airport_guid,
                                 slice_, sequence, task.limit)
+            _append_schedule_reason(
+                order,
+                _duplicate_warning(selected, result.duplicate_devices),
+            )
             sequence += 1
             order_details = [build_detail(d, order["work_order_guid"]) for d in selected]
             orders.append(order)
@@ -907,7 +961,7 @@ def verify(results: list[PlanSplitResult]) -> list[str]:
         for detail in result.details:
             device_guid = _device_guid_of(detail)
             if device_guid in seen:
-                problems.append(f"{plan_no}: 设备 {device_guid} 重复出现在多张工单")
+                problems.append(f"{plan_no}: 设备 {device_guid} 重复出现在工单明细中")
             seen.add(device_guid)
         # 被判删除的设备必须显式记账，不能既不出现在工单里也不知去向
         if result.unmapped:

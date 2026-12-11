@@ -187,6 +187,27 @@ class TestDeviceAcquisition(unittest.TestCase):
         devices = query_strategy_devices(self._plan(), strategy, result)
         self.assertEqual([d.device_guid for d in devices], ["t1", "t2"])
 
+    def test_duplicate_device_guid_keeps_first_record(self):
+        payload = self._payload([
+            tower(tower_guid="t1", tower_name="首次记录", sort=1),
+            tower(tower_guid="t1", tower_name="重复记录", sort=2),
+        ])
+        strategy = payload["planStrategyList"][0]
+        result = PlanSplitResult(plan=self._plan(), strategy=strategy)
+
+        devices = query_strategy_devices(self._plan(), strategy, result)
+
+        self.assertEqual([device.device_guid for device in devices], ["t1"])
+        self.assertEqual(devices[0].device_name, "首次记录")
+        self.assertEqual(result.total_devices, 1)
+        self.assertEqual(result.duplicate_devices, {
+            "t1": {
+                "device_guid": "t1",
+                "device_name": "首次记录",
+                "count": 2,
+            },
+        })
+
     def test_branch_then_sort_order(self):
         """towerBranchName 优先，组内按 sort。"""
         payload = self._payload([tower(tower_guid="b2s1", branch_name="2", sort=1),
