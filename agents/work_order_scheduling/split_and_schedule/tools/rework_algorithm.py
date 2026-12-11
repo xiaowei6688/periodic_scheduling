@@ -66,6 +66,10 @@ FORCE_WINDOW_INFRARED = schedule_settings.force_window_infrared
 # ---- 变电可见光必须 08:30 开始（文档 临时§六）----
 SMS_VISIBLE_START = schedule_settings.sms_visible_start
 
+# ---- 链式重排搜索边界：避免无解场景产生组合爆炸 ----
+REWORK_SEARCH_MAX_BRANCHES = schedule_settings.rework_search_max_branches
+REWORK_SEARCH_MAX_DEPTH = schedule_settings.rework_search_max_depth
+
 # ---- 人工工单平台正式规则（FR08；口径确认前先用平台既有值）----
 MANUAL_ORDER_SOURCE = "5"
 
@@ -392,6 +396,16 @@ class Scheduler:
     def _cal_by_order(self, order: dict) -> Calendar:
         return self.calendar(order["airport"])
 
+    def snapshot(self) -> dict[str, dict]:
+        return {airport: cal.snapshot() for airport, cal in self.calendars.items()}
+
+    def restore_snapshot(self, snapshot: dict[str, dict]) -> None:
+        for airport in list(self.calendars):
+            if airport not in snapshot:
+                del self.calendars[airport]
+        for airport, slots in snapshot.items():
+            self.calendar(airport).restore_snapshot(slots)
+
 
 # ================================================================ L2 对象筛选
 
@@ -483,6 +497,21 @@ class ReworkStep:
     new_end: str
 
 
+@dataclass
+class ReworkSearchBudget:
+    max_branches: int
+    max_depth: int
+    visited_branches: int = 0
+    exhausted: bool = False
+
+    def take_branch(self, depth: int) -> bool:
+        if depth > self.max_depth or self.visited_branches >= self.max_branches:
+            self.exhausted = True
+            return False
+        self.visited_branches += 1
+        return True
+
+
 def _format_slot(day: str, frags: list[tuple[int, int]]) -> tuple[str, str, int]:
     start_dt = seconds_to_dt(day, frags[0][0])
     end_dt = seconds_to_dt(day, frags[-1][1])
@@ -490,11 +519,12 @@ def _format_slot(day: str, frags: list[tuple[int, int]]) -> tuple[str, str, int]
 
 
 def _try_place(sched: Scheduler, order: dict, banned: set[str],
-               steps: list[ReworkStep]) -> Optional[bool]:
+               steps: list[ReworkStep], budget: ReworkSearchBudget,
+               depth: int = 0) -> Optional[bool]:
     """回溯地把 order 放进去（可能引发一条挪动链）。成功返回 True 并累计 steps。
 
-    链长不设上限（文档 FR06），靠 banned 集合防循环；算不完的候选继续找，
-    不会因为深度截断误判成「无法重排」。
+    每张新工单使用独立的深度和分支预算。预算耗尽时按无法规则排入处理，
+    交给强插建议，避免无解场景产生组合爆炸。
     """
     loc = sched.find_slot(order)
     if loc is not None:
@@ -512,23 +542,32 @@ def _try_place(sched: Scheduler, order: dict, banned: set[str],
         # 抢占候选按「自身规则优先级」排序（文档2 §五：每步按当前工单自身优先级判断）
         candidates.sort(key=lambda g: _priority(sched.orders[g]))
         for occ_guid in candidates:
+            if not budget.take_branch(depth + 1):
+                return None
             occ = sched.orders[occ_guid]
             occ_cal = sched._cal_by_order(occ)
             occ_slot = occ_cal.slots.get(occ_guid)
-            snapshot = occ_cal.snapshot()
+            snapshot = sched.snapshot()
+            steps_len = len(steps)
             occ_cal.remove(occ_guid)
 
             # 先试探把 order 放进刚腾出来的位置
             now = sched.find_slot(order)
             if now is None:
-                occ_cal.restore_snapshot(snapshot)
+                sched.restore_snapshot(snapshot)
+                del steps[steps_len:]
                 continue
             day2, frags2 = now
             sched._cal_by_order(order).place(order["guid"], day2, frags2, order["seconds"])
 
-            sub_ok = _try_place(sched, occ, banned | {occ_guid}, steps)
+            sub_ok = _try_place(
+                sched, occ, banned | {occ_guid}, steps, budget, depth + 1,
+            )
             if sub_ok is None:
-                occ_cal.restore_snapshot(snapshot)
+                sched.restore_snapshot(snapshot)
+                del steps[steps_len:]
+                if budget.exhausted:
+                    return None
                 continue
 
             # occ 已被挪到新位置；记录因果链
@@ -854,10 +893,22 @@ def rework(new_orders: list[dict], old_orders: list[dict],
         # ---- L4/L5：链式重排
         still_failed: list[dict] = []
         for order in failed:
-            ok = _try_place(sched, order, set(), steps)
+            budget = ReworkSearchBudget(
+                max_branches=REWORK_SEARCH_MAX_BRANCHES,
+                max_depth=REWORK_SEARCH_MAX_DEPTH,
+            )
+            snapshot = sched.snapshot()
+            steps_len = len(steps)
+            ok = _try_place(sched, order, set(), steps, budget)
             if ok is None:
+                sched.restore_snapshot(snapshot)
+                del steps[steps_len:]
                 still_failed.append(order)
-                logger.info("L4 链式后仍未排下 工单=%s", order.get("work_order_no"))
+                logger.info(
+                    "L4 链式后仍未排下 工单=%s 搜索分支=%s 预算耗尽=%s",
+                    order.get("work_order_no"), budget.visited_branches,
+                    budget.exhausted,
+                )
                 continue
             slot = sched.slot_of(order["guid"])
             s_, e_, _ = _format_slot(slot["date"], slot["frags"])

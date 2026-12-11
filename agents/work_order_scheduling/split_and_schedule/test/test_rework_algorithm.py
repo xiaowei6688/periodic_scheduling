@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from agents.work_order_scheduling.split_and_schedule.tools.rework_algorithm import (
     Calendar,
@@ -257,6 +258,67 @@ class TestLayer456(unittest.TestCase):
         self.assertEqual(len(result.unplaced), 0)
         self.assertEqual(len(result.force_proposals), 1)
         self.assertTrue(result.force_proposals[0].feasible)
+
+    def test_search_budget_exhaustion_restores_calendar(self):
+        window = ("2026-12-01 00:00:00", "2026-12-01 23:59:59")
+        old = [
+            old_order(
+                "A", 16200, "2026-12-01 08:30:00", "2026-12-01 13:00:00", "9",
+                pre_start=window[0], pre_end=window[1],
+            ),
+            old_order(
+                "B", 16200, "2026-12-01 13:00:00", "2026-12-01 17:30:00", "9",
+                pre_start=window[0], pre_end=window[1],
+            ),
+        ]
+        new = [new_order("C", 16200, *window)]
+
+        with patch(
+            "agents.work_order_scheduling.split_and_schedule.tools."
+            "rework_algorithm.REWORK_SEARCH_MAX_BRANCHES",
+            1,
+        ):
+            result = rework(new, old, *window, enforce_quota=False)
+
+        self.assertEqual(result.entry, "force_insert")
+        self.assertEqual(result.rework_steps, [])
+        self.assertEqual(result.changed_old_orders, [])
+        self.assertEqual(result.update_orders, [])
+
+    def test_search_depth_limit_keeps_short_chain_supported(self):
+        new, old, window = build_cbd_scenario()
+        with patch(
+            "agents.work_order_scheduling.split_and_schedule.tools."
+            "rework_algorithm.REWORK_SEARCH_MAX_DEPTH",
+            2,
+        ):
+            result = rework(new, old, *window, enforce_quota=False)
+
+        self.assertEqual(result.entry, "insert_rework")
+        self.assertEqual([step.moved_guid for step in result.rework_steps], ["B", "D"])
+
+    def test_dense_no_solution_falls_back_to_force_insert(self):
+        window = ("2026-12-01 00:00:00", "2026-12-10 23:59:59")
+        old = [
+            old_order(
+                f"O{day}", 32400,
+                f"2026-12-{day:02d} 08:30:00",
+                f"2026-12-{day:02d} 17:30:00",
+                "9", pre_start=window[0], pre_end=window[1],
+            )
+            for day in range(1, 11)
+        ]
+        result = rework(
+            [new_order("N", 32400, *window)],
+            old,
+            *window,
+            enforce_quota=False,
+        )
+
+        self.assertEqual(result.entry, "force_insert")
+        self.assertEqual(result.rework_steps, [])
+        self.assertEqual(result.update_orders, [])
+        self.assertEqual(len(result.force_proposals), 1)
 
 
 class TestLayer67(unittest.TestCase):

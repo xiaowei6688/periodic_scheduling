@@ -104,6 +104,8 @@ class ScheduleSettings:
     force_window_visible: tuple[int, int] = (16 * 3600 + 30 * 60, 17 * 3600 + 30 * 60)
     force_window_infrared: tuple[int, int] = (21 * 3600, 22 * 3600)
     sms_visible_start: int = 8 * 3600 + 30 * 60
+    rework_search_max_branches: int = 500
+    rework_search_max_depth: int = 8
     existing_orders_api_path: str = "/api/main-cycle-server/workOrderInfo/getCycleOrderProjectPlanPage"
 
     @classmethod
@@ -122,6 +124,15 @@ class ScheduleSettings:
         quota_ratio = float(value("SCHEDULE_QUOTA_RATIO", "0.80"))
         if not 0 < quota_ratio <= 1:
             raise ValueError("SCHEDULE_QUOTA_RATIO 必须大于 0 且不超过 1")
+
+        rework_search_max_branches = int(
+            value("SCHEDULE_REWORK_SEARCH_MAX_BRANCHES", "500")
+        )
+        rework_search_max_depth = int(
+            value("SCHEDULE_REWORK_SEARCH_MAX_DEPTH", "8")
+        )
+        if min(rework_search_max_branches, rework_search_max_depth) <= 0:
+            raise ValueError("链式重排搜索上限必须大于 0")
 
         api_path = value(
             "SCHEDULE_EXISTING_ORDERS_API_PATH",
@@ -158,6 +169,8 @@ class ScheduleSettings:
                 value("SCHEDULE_SMS_VISIBLE_START", "08:30:00"),
                 "SCHEDULE_SMS_VISIBLE_START",
             ),
+            rework_search_max_branches=rework_search_max_branches,
+            rework_search_max_depth=rework_search_max_depth,
             existing_orders_api_path=api_path,
         )
 

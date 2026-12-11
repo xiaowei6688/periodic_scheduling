@@ -26,11 +26,15 @@ class TestScheduleSettings(unittest.TestCase):
             "SCHEDULE_QUOTA_RATIO": "0.75",
             "SCHEDULE_FORCE_WINDOW_VISIBLE": "16:00:00-17:00:00",
             "SCHEDULE_SMS_VISIBLE_START": "09:00:00",
+            "SCHEDULE_REWORK_SEARCH_MAX_BRANCHES": "250",
+            "SCHEDULE_REWORK_SEARCH_MAX_DEPTH": "6",
         }, clear=False):
             configured = ScheduleSettings.from_env()
         self.assertEqual(configured.quota_ratio, 0.75)
         self.assertEqual(configured.force_window_visible, (57600, 61200))
         self.assertEqual(configured.sms_visible_start, 32400)
+        self.assertEqual(configured.rework_search_max_branches, 250)
+        self.assertEqual(configured.rework_search_max_depth, 6)
 
     def test_invalid_ratio_is_rejected(self):
         with patch.dict(os.environ, {"SCHEDULE_QUOTA_RATIO": "1.2"}):
