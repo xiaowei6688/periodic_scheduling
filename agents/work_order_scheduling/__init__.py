@@ -4,6 +4,9 @@ from .logging_config import configure_logging
 
 configure_logging()
 
-from .split_and_schedule import spec
+from .plan_creation import spec as plan_creation_spec
+from .split_and_schedule import spec as split_and_schedule_spec
 
-__all__ = ["spec"]
+specs = [split_and_schedule_spec, plan_creation_spec]
+
+__all__ = ["specs"]

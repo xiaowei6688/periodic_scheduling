@@ -1,0 +1,329 @@
+"""计划创建字段组装与工具契约测试。"""
+
+import json
+import unittest
+from unittest.mock import patch
+
+from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize_artifact_delivery
+from core.registry import AgentRegistry
+from agents.work_order_scheduling.plan_creation.service import assemble_plan
+from agents.work_order_scheduling.plan_creation.tools import (
+    assemble_plan_creation,
+    get_plan_ownership_units,
+    get_route_type_tree,
+    get_selectable_route_types,
+)
+
+
+BASE_INPUT = {
+    "plan_set_name": "示例计划",
+    "professional": "输电",
+    "work_nature": "1",
+    "work_nature_sub": "d-example",
+    "pre_start_date": "2027-01-01",
+    "pre_end_date": "2027-01-31",
+}
+
+
+class TestPlanAssembly(unittest.TestCase):
+    def test_weekly_fixed_plan_uses_word_contract_fields(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="周",
+            execution_mode="固定天",
+            weekly_days=[5, 1, 3, 3],
+            daily_inspection_frequency=2,
+            time_periods=["08:30-12:00", "13:30:00-17:30:00"],
+            picture_type="红外",
+        )
+
+        self.assertEqual(result["speciality"], "dms")
+        self.assertEqual(result["weeklyFrequency"], "1,3,5")
+        self.assertEqual(result["dailyInspectionFrequency"], "2")
+        self.assertEqual(
+            result["timePeriod"],
+            "08:30:00-12:00:00;13:30:00-17:30:00",
+        )
+        self.assertEqual(result["pictureType"], "0")
+        self.assertNotIn("lineList", result)
+
+    def test_picture_type_business_codes(self):
+        cases = {
+            "可见光": "1",
+            "红外": "0",
+            "可见光和红外": "2",
+            "可见光、红外": "2",
+            "可见光+红外": "2",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                result = assemble_plan(
+                    **BASE_INPUT,
+                    inspection_frequency="天",
+                    picture_type=source,
+                )
+                self.assertEqual(result["pictureType"], expected)
+
+    def test_picture_type_defaults_to_visible_light(self):
+        result = assemble_plan(**BASE_INPUT, inspection_frequency="天")
+        self.assertEqual(result["pictureType"], "1")
+
+    def test_natural_time_period_separators_are_normalized(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="天",
+            time_periods=[
+                "08：30 至 12：00；13:30~17:30",
+                "18:30 — 20:00",
+            ],
+        )
+        self.assertEqual(
+            result["timePeriod"],
+            "08:30:00-12:00:00;13:30:00-17:30:00;18:30:00-20:00:00",
+        )
+
+    def test_named_time_periods_are_normalized(self):
+        cases = {
+            "默认": "08:30:00-17:30:00",
+            "全天": "08:30:00-17:30:00",
+            "上午": "08:30:00-12:00:00",
+            "下午": "12:00:00-17:30:00",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                result = assemble_plan(
+                    **BASE_INPUT,
+                    inspection_frequency="天",
+                    time_periods=[source],
+                )
+                self.assertEqual(result["timePeriod"], expected)
+
+    def test_invalid_time_period_is_still_rejected(self):
+        with self.assertRaisesRegex(ValueError, "巡检时段"):
+            assemble_plan(
+                **BASE_INPUT,
+                inspection_frequency="天",
+                time_periods=["下午到晚上"],
+            )
+
+    def test_monthly_random_defaults_to_once(self):
+        result = assemble_plan(**BASE_INPUT, inspection_frequency="月")
+        self.assertEqual(result["executionMode"], "随机天")
+        self.assertEqual(result["randomInspectionTimes"], "1")
+        self.assertEqual(result["dailyInspectionFrequency"], "1")
+        self.assertEqual(result["timePeriod"], "08:30:00-17:30:00")
+
+    def test_weekly_without_weekdays_defaults_to_random_once(self):
+        result = assemble_plan(**BASE_INPUT, inspection_frequency="每周")
+        self.assertEqual(result["executionMode"], "随机天")
+        self.assertEqual(result["randomInspectionTimes"], "1")
+        self.assertNotIn("weeklyFrequency", result)
+
+    def test_natural_frequency_phrases_are_normalized(self):
+        cases = {
+            "每周巡检一次": "周",
+            "按周随机执行": "周",
+            "每月随机两次": "月",
+            "整个周期随机执行": "周期内",
+            "weekly": "周",
+            "monthly": "月",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                result = assemble_plan(
+                    **BASE_INPUT,
+                    inspection_frequency=source,
+                )
+                self.assertEqual(result["inspectionFrequency"], expected)
+
+    def test_frequency_text_can_supply_fixed_execution_mode(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="周固定",
+            weekly_days=[2, 4],
+        )
+        self.assertEqual(result["executionMode"], "固定天")
+        self.assertEqual(result["weeklyFrequency"], "2,4")
+
+    def test_unsupported_quarter_frequency_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "巡检时间维度"):
+            assemble_plan(**BASE_INPUT, inspection_frequency="每季度")
+
+    def test_cycle_defaults_to_once(self):
+        result = assemble_plan(**BASE_INPUT, inspection_frequency="周期内")
+        self.assertEqual(result["withinCycleTimes"], "1")
+
+    def test_custom_month_interval_is_supported(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="自定义",
+            custom_interval_value=3,
+            custom_interval_unit="月",
+        )
+        self.assertEqual(result["customIntervalMonths"], 3)
+        self.assertNotIn("customIntervalDays", result)
+
+    def test_fixed_week_requires_weekdays(self):
+        with self.assertRaisesRegex(ValueError, "周几"):
+            assemble_plan(
+                **BASE_INPUT,
+                inspection_frequency="周",
+                execution_mode="固定天",
+            )
+
+    def test_artifact_tool_delivers_full_plan_to_frontend(self):
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("test-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+        response = json.loads(tool.invoke(
+            {**BASE_INPUT, "inspection_frequency": "天"},
+            config={"configurable": {
+                "thread_id": "test-thread",
+                "artifact_run_id": run_id,
+            }},
+        ))
+        delivered = materialize_artifact_delivery(store, "test-thread", run_id)
+
+        self.assertEqual(response["artifact"]["type"], "plan_creation")
+        self.assertEqual(delivered[0][1]["inspectionFrequency"], "天")
+        self.assertEqual(delivered[0][0].producer, "plan_creation")
+
+    def test_artifact_tool_maps_distribution_to_tms(self):
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("test-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+        tool.invoke(
+            {
+                **BASE_INPUT,
+                "professional": "配电",
+                "inspection_frequency": "天",
+            },
+            config={"configurable": {
+                "thread_id": "test-thread",
+                "artifact_run_id": run_id,
+            }},
+        )
+        delivered = materialize_artifact_delivery(store, "test-thread", run_id)
+        self.assertEqual(delivered[0][1]["speciality"], "tms")
+
+    def test_artifact_tool_rejects_professional_code_from_model(self):
+        store = MemoryArtifactStore()
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+        with self.assertRaisesRegex(Exception, "输电.*配电.*变电"):
+            tool.invoke(
+                {
+                    **BASE_INPUT,
+                    "professional": "dms",
+                    "inspection_frequency": "天",
+                },
+                config={"configurable": {"thread_id": "test-thread"}},
+            )
+
+
+class TestPlanLookupTools(unittest.TestCase):
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_unit_lookup_uses_area_dictionary_code(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": [
+            {"dictKey": "unit-1", "dictValue": "单位一"}
+        ]}
+        result = get_plan_ownership_units.invoke({"professional": "输电"})
+        self.assertEqual(result[0]["dictKey"], "unit-1")
+        get_client.return_value.get.assert_called_once_with(
+            "/api/zxhc-system/dict-biz/dictionary",
+            {"code": "dms_area"},
+        )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_route_lookup_uses_route_device_type(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": []}
+        get_route_type_tree.invoke({"professional": "配电"})
+        get_client.return_value.get.assert_called_once_with(
+            "/api/main-server/route/common/getRouteTypeTree",
+            {"deviceType": "dms"},
+        )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_selectable_route_types_resolve_keys_against_tree(self, get_client):
+        get_client.return_value.get.side_effect = [
+            {"code": 200, "data": [{
+                "key": "parent",
+                "title": "航线类型",
+                "children": [
+                    {"key": "5", "title": "可见光航线"},
+                    {"key": "6", "title": "红外航线"},
+                ],
+            }]},
+            {"code": 200, "data": ["5", "6"]},
+        ]
+
+        result = get_selectable_route_types.invoke({
+            "professional": "配电",
+            "work_nature_sub": "d-channel",
+        })
+
+        self.assertEqual(result, {
+            "keys": ["5", "6"],
+            "routeTypes": [
+                {"key": "5", "name": "可见光航线"},
+                {"key": "6", "name": "红外航线"},
+            ],
+            "unmatchedKeys": [],
+        })
+        self.assertEqual(get_client.return_value.get.call_count, 2)
+        get_client.return_value.get.assert_any_call(
+            "/api/main-server/route/common/getRouteTypeTree",
+            {"deviceType": "dms"},
+        )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_selectable_route_types_support_real_guid_name_schema(self, get_client):
+        get_client.return_value.get.side_effect = [
+            {"code": 200, "data": [
+                {"guid": "5", "name": "可见光"},
+                {"guid": "6", "name": "红外"},
+            ]},
+            {"code": 200, "data": ["5", "6"]},
+        ]
+        result = get_selectable_route_types.invoke({
+            "professional": "配电",
+            "work_nature_sub": "d-channel",
+        })
+        self.assertEqual(result["routeTypes"], [
+            {"key": "5", "name": "可见光"},
+            {"key": "6", "name": "红外"},
+        ])
+        get_client.return_value.get.assert_any_call(
+            "/api/main-server/route/natureTrackType/tree-keys",
+            {"workNatureSub": "d-channel"},
+        )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_selectable_route_types_report_unmatched_keys(self, get_client):
+        get_client.return_value.get.side_effect = [
+            {"code": 200, "data": [{"key": "5", "title": "可见光航线"}]},
+            {"code": 200, "data": ["5", "6"]},
+        ]
+        result = get_selectable_route_types.invoke({
+            "professional": "配电",
+            "work_nature_sub": "d-channel",
+        })
+        self.assertEqual(result["unmatchedKeys"], ["6"])
+
+    def test_agent_is_discoverable(self):
+        registry = AgentRegistry().discover_package("agents")
+        spec = registry.get("plan_creation")
+        self.assertEqual(spec.display_name, "计划创建")
+        self.assertEqual(
+            [item.name for item in spec.tools],
+            [
+                "get_plan_ownership_units",
+                "get_plan_projects",
+                "get_work_nature_tree",
+                "get_selectable_route_types",
+                "assemble_plan_creation",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

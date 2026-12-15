@@ -90,7 +90,7 @@ class TestAgentTools(unittest.TestCase):
 
     def test_agent_is_discoverable_with_all_tools(self):
         registry = AgentRegistry().discover_package("agents")
-        self.assertEqual(registry.names(), ["split_and_schedule"])
+        self.assertEqual(registry.names(), ["split_and_schedule", "plan_creation"])
         self.assertEqual(
             [item.name for item in registry.get("split_and_schedule").tools],
             ["split_work_orders", "prepare_rework_set", "schedule_work_orders",

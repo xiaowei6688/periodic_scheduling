@@ -1,0 +1,250 @@
+"""计划创建 Agent 的业务查询和 JSON 组装工具。"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from langchain_core.tools import tool
+
+from core.artifacts import make_artifact_result_tool
+from core.steps import with_progress
+from agents.work_order_scheduling.shared.auth import ApiError
+from agents.work_order_scheduling.shared.client import get_shared_client
+from .service import assemble_plan, professional_area_code, professional_code
+
+
+_ROUTE_KEY_FIELDS = (
+    "key", "value", "id", "guid", "dictKey", "routeType", "trackType",
+)
+_ROUTE_NAME_FIELDS = (
+    "title", "label", "name", "dictValue", "routeTypeName", "trackTypeName",
+)
+_ROUTE_DEVICE_TYPES = {"输电": "tms", "配电": "dms", "变电": "sms"}
+
+
+def _response_data(result: dict[str, Any]) -> Any:
+    code = result.get("code")
+    if code not in (None, 200, "200"):
+        raise ApiError(f"业务接口失败 code={code} msg={result.get('msg')!r}")
+    return result.get("data", result)
+
+
+def _selectable_keys(value: Any) -> list[str]:
+    keys: list[str] = []
+
+    def add(item: Any) -> None:
+        if isinstance(item, (str, int)) and not isinstance(item, bool):
+            key = str(item).strip()
+            if key and key not in keys:
+                keys.append(key)
+
+    def visit(item: Any) -> None:
+        if isinstance(item, list):
+            for child in item:
+                visit(child)
+            return
+        if not isinstance(item, dict):
+            add(item)
+            return
+        for container in ("keys", "data", "records", "list"):
+            if container in item:
+                visit(item[container])
+                return
+        for field in _ROUTE_KEY_FIELDS:
+            if field in item:
+                add(item[field])
+                return
+
+    visit(value)
+    return keys
+
+
+def _route_type_index(value: Any) -> dict[str, str]:
+    index: dict[str, str] = {}
+
+    def visit(item: Any) -> None:
+        if isinstance(item, list):
+            for child in item:
+                visit(child)
+            return
+        if not isinstance(item, dict):
+            return
+        key = next(
+            (str(item[field]).strip() for field in _ROUTE_KEY_FIELDS
+             if field in item and item[field] not in (None, "")),
+            "",
+        )
+        name = next(
+            (str(item[field]).strip() for field in _ROUTE_NAME_FIELDS
+             if field in item and item[field] not in (None, "")),
+            "",
+        )
+        if key and name:
+            index.setdefault(key, name)
+        for child in item.values():
+            if isinstance(child, (dict, list)):
+                visit(child)
+
+    visit(value)
+    return index
+
+
+@tool("get_plan_ownership_units")
+def get_plan_ownership_units(
+    professional: Literal["输电", "配电", "变电"],
+) -> Any:
+    """查询指定专业可选的归属单位。professional 必须传用户表达的中文专业。"""
+    result = get_shared_client().get(
+        "/api/zxhc-system/dict-biz/dictionary",
+        {"code": professional_area_code(professional)},
+    )
+    return _response_data(result)
+
+
+@tool("get_plan_projects")
+def get_plan_projects(professional: Literal["输电", "配电", "变电"]) -> Any:
+    """查询指定专业可选的归属项目树。professional 必须传用户表达的中文专业。"""
+    result = get_shared_client().get(
+        "/api/main-cycle-server/projectTree/projectCollection",
+        {"professionalCategory": professional_code(professional)},
+    )
+    return _response_data(result)
+
+
+@tool("get_work_nature_tree")
+def get_work_nature_tree() -> Any:
+    """查询作业性质树，用于解析一级和二级作业性质编码。"""
+    result = get_shared_client().get(
+        "/api/zxhc-system/dict-biz/dictionary-tree",
+        {"code": "work_nature_tree"},
+    )
+    return _response_data(result)
+
+
+@tool("get_route_type_tree")
+def get_route_type_tree(professional: Literal["输电", "配电", "变电"]) -> Any:
+    """查询指定专业的航线类型树。professional 必须传用户表达的中文专业。"""
+    result = get_shared_client().get(
+        "/api/main-server/route/common/getRouteTypeTree",
+        {"deviceType": _ROUTE_DEVICE_TYPES[professional]},
+    )
+    return _response_data(result)
+
+
+@tool("get_selectable_route_keys")
+def get_selectable_route_keys(work_nature_sub: str) -> Any:
+    """查询指定二级作业性质当前允许选择的航线类型 key。"""
+    result = get_shared_client().get(
+        "/api/main-server/route/natureTrackType/tree-keys",
+        {"workNatureSub": str(work_nature_sub).strip()},
+    )
+    return _response_data(result)
+
+
+@tool("get_selectable_route_types")
+def get_selectable_route_types(
+    professional: Literal["输电", "配电", "变电"],
+    work_nature_sub: str,
+) -> dict[str, Any]:
+    """同时查询航线类型树和作业性质可选 key，返回 key 对应的明确航线名称。"""
+    client = get_shared_client()
+    tree = _response_data(client.get(
+        "/api/main-server/route/common/getRouteTypeTree",
+        {"deviceType": _ROUTE_DEVICE_TYPES[professional]},
+    ))
+    key_data = _response_data(client.get(
+        "/api/main-server/route/natureTrackType/tree-keys",
+        {"workNatureSub": str(work_nature_sub).strip()},
+    ))
+    keys = _selectable_keys(key_data)
+    route_index = _route_type_index(tree)
+    return {
+        "keys": keys,
+        "routeTypes": [
+            {"key": key, "name": route_index[key]}
+            for key in keys if key in route_index
+        ],
+        "unmatchedKeys": [key for key in keys if key not in route_index],
+    }
+
+
+@tool("assemble_plan_creation")
+def _assemble_plan_creation(
+    plan_set_name: str,
+    professional: Literal["输电", "配电", "变电"],
+    work_nature: str,
+    work_nature_sub: str,
+    pre_start_date: str,
+    pre_end_date: str,
+    inspection_frequency: str,
+    area_code: str = "",
+    project_id: str = "",
+    inspection_method: str = "1",
+    track_type: str = "",
+    is_validate: str = "1",
+    execution_mode: str = "",
+    weekly_days: list[int] | None = None,
+    monthly_days: list[int] | None = None,
+    random_inspection_times: int | None = None,
+    within_cycle_times: int | None = None,
+    custom_interval_value: int | None = None,
+    custom_interval_unit: str = "",
+    daily_inspection_frequency: int = 1,
+    time_periods: list[str] | None = None,
+    picture_type: str = "可见光",
+    tower_labels: str = "",
+) -> dict[str, Any]:
+    """校验并组装前端计划集预填 JSON。professional 必须传用户表达的中文专业；固定周/月必须传具体日子；不包含 lineList。"""
+    return assemble_plan(
+        plan_set_name=plan_set_name,
+        professional=professional,
+        work_nature=work_nature,
+        work_nature_sub=work_nature_sub,
+        pre_start_date=pre_start_date,
+        pre_end_date=pre_end_date,
+        inspection_frequency=inspection_frequency,
+        area_code=area_code,
+        project_id=project_id,
+        inspection_method=inspection_method,
+        track_type=track_type,
+        is_validate=is_validate,
+        execution_mode=execution_mode,
+        weekly_days=weekly_days,
+        monthly_days=monthly_days,
+        random_inspection_times=random_inspection_times,
+        within_cycle_times=within_cycle_times,
+        custom_interval_value=custom_interval_value,
+        custom_interval_unit=custom_interval_unit,
+        daily_inspection_frequency=daily_inspection_frequency,
+        time_periods=time_periods,
+        picture_type=picture_type,
+        tower_labels=tower_labels,
+    )
+
+
+def _plan_summary(result: dict[str, Any]) -> str:
+    return (
+        f"已生成计划集“{result['planSetName']}”的前端预填数据；"
+        f"专业 {result['speciality']}，作业性质 {result['workNatureSub']}，"
+        f"时间维度 {result['inspectionFrequency']}。"
+    )
+
+
+assemble_plan_creation = with_progress(
+    make_artifact_result_tool(
+        _assemble_plan_creation,
+        artifact_type="plan_creation",
+        summary=_plan_summary,
+    ),
+    title="组装计划集预填数据",
+)
+
+TOOLS = [
+    get_plan_ownership_units,
+    get_plan_projects,
+    get_work_nature_tree,
+    get_selectable_route_types,
+    assemble_plan_creation,
+]
+
+__all__ = ["TOOLS", "assemble_plan_creation", "get_selectable_route_types"]

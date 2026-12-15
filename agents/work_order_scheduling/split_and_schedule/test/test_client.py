@@ -159,6 +159,28 @@ class TestMainCycleClient(unittest.TestCase):
         self.assertEqual(
             request.get_header("Zxhc-auth"), "bearer legacy-token")
 
+    def test_get_encodes_query_parameters_without_request_body(self):
+        client = MainCycleClient(_settings(
+            token="legacy-token",
+            tenant_id="",
+            username="",
+            password="",
+        ))
+
+        with patch(
+            "agents.work_order_scheduling.shared.client.urlopen",
+            return_value=_Response({"code": 200, "data": []}),
+        ) as urlopen:
+            client.get("/dictionary", {"code": "dms_area", "keys": ["a", "b"]})
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.get_method(), "GET")
+        self.assertIsNone(request.data)
+        self.assertEqual(
+            request.full_url,
+            "http://example.test/dictionary?code=dms_area&keys=a&keys=b",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .auth import ApiError, basic_auth_header, token_auth_headers
@@ -114,21 +115,27 @@ class MainCycleClient:
         return result.get("code") in (401, "401", 403, "403")
 
     def post(self, path: str, payload: dict[str, Any]) -> dict:
+        return self._request("POST", path, payload)
+
+    def get(self, path: str, params: dict[str, Any] | None = None) -> dict:
+        return self._request("GET", path, params or {})
+
+    def _request(self, method: str, path: str, payload: dict[str, Any]) -> dict:
         token = self._token()
         try:
             result = self._send(
-                path, payload, token_auth_headers(self.settings, token))
+                path, payload, token_auth_headers(self.settings, token), method=method)
         except _HttpStatusError as exc:
             if exc.status not in {401, 403}:
                 raise
             token = self._token(rejected_token=token)
             return self._send(
-                path, payload, token_auth_headers(self.settings, token))
+                path, payload, token_auth_headers(self.settings, token), method=method)
 
         if self._auth_rejected(result):
             token = self._token(rejected_token=token)
             return self._send(
-                path, payload, token_auth_headers(self.settings, token))
+                path, payload, token_auth_headers(self.settings, token), method=method)
         return result
 
     def _send(
@@ -136,19 +143,29 @@ class MainCycleClient:
         path: str,
         payload: dict[str, Any],
         headers: dict[str, str],
+        *,
+        method: str = "POST",
     ) -> dict:
         url = self.settings.base_url + "/" + path.lstrip("/")
+        if method == "GET" and payload:
+            url += "?" + urlencode(payload, doseq=True)
         started_at = time.monotonic()
         logger.info(
-            "周期工单接口请求开始 path=%s page=%s size=%s timeout=%ss",
-            path, payload.get("current"), payload.get("size"),
+            "周期工单接口请求开始 method=%s path=%s page=%s size=%s timeout=%ss",
+            method, path, payload.get("current"), payload.get("size"),
             self.settings.timeout_seconds,
         )
         request = Request(
             url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            method="POST",
-            headers={"Content-Type": "application/json", **headers},
+            data=(
+                json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                if method == "POST" else None
+            ),
+            method=method,
+            headers={
+                **({"Content-Type": "application/json"} if method == "POST" else {}),
+                **headers,
+            },
         )
         try:
             with urlopen(request, timeout=self.settings.timeout_seconds) as response:
@@ -169,8 +186,8 @@ class MainCycleClient:
             raise ApiError(f"接口返回无效 JSON: {url}") from exc
         if not isinstance(result, dict):
             raise ApiError(f"接口返回格式错误: {url}")
-        logger.info("周期工单接口请求完成 path=%s page=%s code=%s elapsed=%.3fs",
-                    path, payload.get("current"), result.get("code"),
+        logger.info("周期工单接口请求完成 method=%s path=%s page=%s code=%s elapsed=%.3fs",
+                    method, path, payload.get("current"), result.get("code"),
                     time.monotonic() - started_at)
         return result
 
