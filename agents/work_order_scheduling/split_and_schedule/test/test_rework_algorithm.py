@@ -320,6 +320,28 @@ class TestLayer456(unittest.TestCase):
         self.assertEqual(result.update_orders, [])
         self.assertEqual(len(result.force_proposals), 1)
 
+    def test_total_search_deadline_moves_remaining_orders_to_force_insert(self):
+        window = ("2026-12-01 00:00:00", "2026-12-03 23:59:59")
+        old = [
+            old_order(
+                f"O{i}", 32400,
+                f"2026-12-{i + 1:02d} 08:30:00",
+                f"2026-12-{i + 1:02d} 17:30:00",
+                "9", pre_start=window[0], pre_end=window[1],
+            )
+            for i in range(3)
+        ]
+        new = [new_order(f"N{i}", 32400, *window) for i in range(3)]
+        with patch(
+            "agents.work_order_scheduling.split_and_schedule.tools."
+            "rework_algorithm.REWORK_SEARCH_MAX_SECONDS",
+            0.000001,
+        ):
+            result = rework(new, old, *window, enforce_quota=False)
+
+        self.assertEqual(result.entry, "force_insert")
+        self.assertEqual(len(result.force_proposals), len(new))
+
 
 class TestLayer67(unittest.TestCase):
     def test_force_proposal_protected_holders(self):

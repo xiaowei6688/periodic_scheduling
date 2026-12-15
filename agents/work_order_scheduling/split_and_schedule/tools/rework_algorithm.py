@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -69,6 +70,7 @@ SMS_VISIBLE_START = schedule_settings.sms_visible_start
 # ---- 链式重排搜索边界：避免无解场景产生组合爆炸 ----
 REWORK_SEARCH_MAX_BRANCHES = schedule_settings.rework_search_max_branches
 REWORK_SEARCH_MAX_DEPTH = schedule_settings.rework_search_max_depth
+REWORK_SEARCH_MAX_SECONDS = schedule_settings.rework_search_max_seconds
 
 # ---- 人工工单平台正式规则（FR08；口径确认前先用平台既有值）----
 MANUAL_ORDER_SOURCE = "5"
@@ -501,11 +503,14 @@ class ReworkStep:
 class ReworkSearchBudget:
     max_branches: int
     max_depth: int
+    deadline: Optional[float] = None
     visited_branches: int = 0
     exhausted: bool = False
 
     def take_branch(self, depth: int) -> bool:
-        if depth > self.max_depth or self.visited_branches >= self.max_branches:
+        if (depth > self.max_depth
+                or self.visited_branches >= self.max_branches
+                or (self.deadline is not None and time.monotonic() >= self.deadline)):
             self.exhausted = True
             return False
         self.visited_branches += 1
@@ -547,14 +552,16 @@ def _try_place(sched: Scheduler, order: dict, banned: set[str],
             occ = sched.orders[occ_guid]
             occ_cal = sched._cal_by_order(occ)
             occ_slot = occ_cal.slots.get(occ_guid)
-            snapshot = sched.snapshot()
+            # 当前候选与递归挪动都发生在同一机场；只保存该机场日历，
+            # 避免每个搜索分支复制其他机场的数万条无关旧单。
+            snapshot = occ_cal.snapshot()
             steps_len = len(steps)
             occ_cal.remove(occ_guid)
 
             # 先试探把 order 放进刚腾出来的位置
             now = sched.find_slot(order)
             if now is None:
-                sched.restore_snapshot(snapshot)
+                occ_cal.restore_snapshot(snapshot)
                 del steps[steps_len:]
                 continue
             day2, frags2 = now
@@ -564,7 +571,7 @@ def _try_place(sched: Scheduler, order: dict, banned: set[str],
                 sched, occ, banned | {occ_guid}, steps, budget, depth + 1,
             )
             if sub_ok is None:
-                sched.restore_snapshot(snapshot)
+                occ_cal.restore_snapshot(snapshot)
                 del steps[steps_len:]
                 if budget.exhausted:
                     return None
@@ -892,23 +899,43 @@ def rework(new_orders: list[dict], old_orders: list[dict],
     else:
         # ---- L4/L5：链式重排
         still_failed: list[dict] = []
-        for order in failed:
+        search_deadline = time.monotonic() + REWORK_SEARCH_MAX_SECONDS
+        for failed_index, order in enumerate(failed):
             budget = ReworkSearchBudget(
                 max_branches=REWORK_SEARCH_MAX_BRANCHES,
                 max_depth=REWORK_SEARCH_MAX_DEPTH,
+                deadline=search_deadline,
             )
-            snapshot = sched.snapshot()
+            if time.monotonic() >= search_deadline:
+                remaining = failed[failed_index:]
+                still_failed.extend(remaining)
+                logger.info(
+                    "L4 总搜索时间达到上限 %.1fs，剩余 %s 张工单转强插",
+                    REWORK_SEARCH_MAX_SECONDS, len(remaining),
+                )
+                break
+            order_cal = sched._cal_by_order(order)
+            snapshot = order_cal.snapshot()
             steps_len = len(steps)
             ok = _try_place(sched, order, set(), steps, budget)
             if ok is None:
-                sched.restore_snapshot(snapshot)
+                order_cal.restore_snapshot(snapshot)
                 del steps[steps_len:]
                 still_failed.append(order)
                 logger.info(
-                    "L4 链式后仍未排下 工单=%s 搜索分支=%s 预算耗尽=%s",
+                    "L4 链式后仍未排下 工单=%s 搜索分支=%s 预算耗尽=%s 总预算剩余=%.1fs",
                     order.get("work_order_no"), budget.visited_branches,
                     budget.exhausted,
+                    max(0.0, search_deadline - time.monotonic()),
                 )
+                if time.monotonic() >= search_deadline:
+                    remaining = failed[failed_index + 1:]
+                    still_failed.extend(remaining)
+                    logger.info(
+                        "L4 总搜索时间达到上限 %.1fs，剩余 %s 张工单转强插",
+                        REWORK_SEARCH_MAX_SECONDS, len(remaining),
+                    )
+                    break
                 continue
             slot = sched.slot_of(order["guid"])
             s_, e_, _ = _format_slot(slot["date"], slot["frags"])

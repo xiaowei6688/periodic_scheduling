@@ -1,6 +1,6 @@
 FROM ghcr.io/astral-sh/uv:0.11.7 AS uv
 
-FROM docker.io/library/python:3.13-slim-bookworm AS builder
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/python:3.13-slim-bookworm AS builder
 
 ENV UV_LINK_MODE=copy \
     UV_NO_CACHE=1
@@ -12,7 +12,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 
-FROM docker.io/library/python:3.13-slim-bookworm AS runtime
+FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/python:3.13-slim-bookworm AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \

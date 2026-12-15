@@ -106,6 +106,7 @@ class ScheduleSettings:
     sms_visible_start: int = 8 * 3600 + 30 * 60
     rework_search_max_branches: int = 500
     rework_search_max_depth: int = 8
+    rework_search_max_seconds: float = 120.0
     existing_orders_api_path: str = "/api/main-cycle-server/workOrderInfo/getCycleOrderProjectPlanPage"
 
     @classmethod
@@ -131,7 +132,10 @@ class ScheduleSettings:
         rework_search_max_depth = int(
             value("SCHEDULE_REWORK_SEARCH_MAX_DEPTH", "8")
         )
-        if min(rework_search_max_branches, rework_search_max_depth) <= 0:
+        rework_search_max_seconds = float(
+            value("SCHEDULE_REWORK_SEARCH_MAX_SECONDS", "120")
+        )
+        if min(rework_search_max_branches, rework_search_max_depth) <= 0 or rework_search_max_seconds <= 0:
             raise ValueError("链式重排搜索上限必须大于 0")
 
         api_path = value(
@@ -171,6 +175,7 @@ class ScheduleSettings:
             ),
             rework_search_max_branches=rework_search_max_branches,
             rework_search_max_depth=rework_search_max_depth,
+            rework_search_max_seconds=rework_search_max_seconds,
             existing_orders_api_path=api_path,
         )
 

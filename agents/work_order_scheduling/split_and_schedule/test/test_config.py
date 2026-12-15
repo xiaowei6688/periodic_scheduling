@@ -28,6 +28,7 @@ class TestScheduleSettings(unittest.TestCase):
             "SCHEDULE_SMS_VISIBLE_START": "09:00:00",
             "SCHEDULE_REWORK_SEARCH_MAX_BRANCHES": "250",
             "SCHEDULE_REWORK_SEARCH_MAX_DEPTH": "6",
+            "SCHEDULE_REWORK_SEARCH_MAX_SECONDS": "12",
         }, clear=False):
             configured = ScheduleSettings.from_env()
         self.assertEqual(configured.quota_ratio, 0.75)
@@ -35,6 +36,7 @@ class TestScheduleSettings(unittest.TestCase):
         self.assertEqual(configured.sms_visible_start, 32400)
         self.assertEqual(configured.rework_search_max_branches, 250)
         self.assertEqual(configured.rework_search_max_depth, 6)
+        self.assertEqual(configured.rework_search_max_seconds, 12)
 
     def test_invalid_ratio_is_rejected(self):
         with patch.dict(os.environ, {"SCHEDULE_QUOTA_RATIO": "1.2"}):

@@ -17,14 +17,30 @@ SORT_TYPE = {"sms": "1", "tms": "2", "dms": "3"}
 ENTRY_MAP = {"normal": "normal", "insert_rework": "insertRework", "force_insert": "forceInsert"}
 
 
+def _scheduled_guid(order: dict) -> str:
+    """新工单输出 GUID 使用实际排定开始时间的年份。
+
+    拆单阶段 start_date 尚未产生，因此内部 GUID 先使用计划年份；回组时
+    用最终 start_date 替换中间的年份段，保留专业前缀和 UUID 后缀。
+    """
+    guid = str(order.get("work_order_guid") or "")
+    start = str(order.get("start_date") or "").strip()
+    year = start[:4] if len(start) >= 4 and start[:4].isdigit() else ""
+    parts = guid.split("_", 2)
+    if year and len(parts) == 3 and parts[1].isdigit():
+        return f"{parts[0]}_{year}_{parts[2]}"
+    return guid
+
+
 def _detail_items(order: dict, detail_map: dict) -> list[dict]:
     """新工单明细：设备集（不是全计划设备）。"""
     plan = order.get("plan") or {}
+    output_guid = _scheduled_guid(order)
     out = []
     for detail in detail_map.get(order.get("work_order_guid"), []):
         device = detail.get("device") or {}
         out.append({
-            "workOrderGuid": order.get("work_order_guid"),
+            "workOrderGuid": output_guid,
             "parentDeviceGuid": device.get("jobObjectGuid") or plan.get("jobObjectGuid"),
             "deviceGuid": device.get("jobObjectDeviceGuid"),
             "deviceType": device.get("speciality") or plan.get("speciality"),
@@ -52,6 +68,7 @@ def _new_order_item(order: dict, detail_map: dict, airports: dict,
     plan = order.get("plan") or {}
     airport = airports.get(order.get("cycle_airport_guid")) if order.get("cycle_airport_guid") else {}
     details = _detail_items(order, detail_map)
+    output_guid = _scheduled_guid(order)
     speciality = plan_set.get("speciality") or ""
     inspection_method = order.get("inspection_method")
     if inspection_method == "2":
@@ -65,7 +82,7 @@ def _new_order_item(order: dict, detail_map: dict, airports: dict,
     else:
         arrange_status = "可安排"
     return {
-        "workOrderGuid": order.get("work_order_guid"),
+        "workOrderGuid": output_guid,
         "workOrderNo": order.get("work_order_no"),
         "planGuid": order.get("plan_guid") or plan.get("planGuid"),
         "inspectionMethod": inspection_method,
@@ -105,9 +122,10 @@ def _new_order_item(order: dict, detail_map: dict, airports: dict,
     }
 
 
-def _force_proposal_out(proposal) -> dict:
+def _force_proposal_out(proposal, guid_map: dict[str, str] | None = None) -> dict:
+    guid_map = guid_map or {}
     return {
-        "orderGuid": proposal.order_guid,
+        "orderGuid": guid_map.get(proposal.order_guid, proposal.order_guid),
         "workOrderNo": proposal.work_order_no,
         "reason": proposal.reason,
         "feasible": proposal.feasible,
@@ -118,7 +136,7 @@ def _force_proposal_out(proposal) -> dict:
         "recommendationReason": proposal.recommendation_reason,
         "protectedHolders": proposal.protected_holders,
         "affectedOrders": [
-            {"workOrderGuid": a.get("work_order_guid"),
+            {"workOrderGuid": guid_map.get(a.get("work_order_guid"), a.get("work_order_guid")),
              "workOrderNo": a.get("work_order_no"),
              "planGuid": a.get("plan_guid"),
              "relation": a.get("relation")}
@@ -279,6 +297,10 @@ def _build_output(payload: dict, pending, result) -> dict:
         detail_map[detail["work_order_guid"]].append(detail)
 
     plan_orders: dict[str, list[dict]] = defaultdict(list)
+    guid_map = {
+        order.get("work_order_guid"): _scheduled_guid(order)
+        for order in result.new_orders_out
+    }
     for order in result.new_orders_out:
         plan_orders[str(order.get("plan_guid") or "")].append(
             _new_order_item(order, detail_map, airports, plan_set, result.entry))
@@ -427,6 +449,6 @@ def _build_output(payload: dict, pending, result) -> dict:
         "oldWorkOrders": old_orders_out,
         "impactChains": _impact_chains(payload, pending, result),
         "entry": ENTRY_MAP.get(result.entry, result.entry),
-        "forceProposals": [_force_proposal_out(p) for p in result.force_proposals],
+        "forceProposals": [_force_proposal_out(p, guid_map) for p in result.force_proposals],
         "warnings": result.warnings,
     }

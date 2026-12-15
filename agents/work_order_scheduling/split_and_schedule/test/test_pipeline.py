@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agents.work_order_scheduling.split_and_schedule.output import _impact_chains
+from agents.work_order_scheduling.split_and_schedule.output import _impact_chains, _scheduled_guid
 from agents.work_order_scheduling.split_and_schedule.tools.rework_algorithm import ReworkStep
 from agents.work_order_scheduling.split_and_schedule.service import run_pipeline
 from agents.work_order_scheduling.split_and_schedule.tools import _confirmation_view
@@ -41,6 +41,22 @@ def raw_order(guid: str) -> dict:
 
 
 class TestPipeline(unittest.TestCase):
+    def test_scheduled_guid_uses_actual_start_year(self):
+        self.assertEqual(
+            _scheduled_guid({
+                "work_order_guid": "tms_2026_abc123",
+                "start_date": "2027-01-03 08:30:00",
+            }),
+            "tms_2027_abc123",
+        )
+        self.assertEqual(
+            _scheduled_guid({
+                "work_order_guid": "tms_2026_abc123",
+                "start_date": None,
+            }),
+            "tms_2026_abc123",
+        )
+
     @staticmethod
     def _current_month_payload() -> dict:
         payload = load_payload()
