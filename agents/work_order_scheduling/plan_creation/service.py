@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import calendar
+from datetime import date, datetime, timedelta
 import re
 from typing import Any
+from zoneinfo import ZoneInfo
 
 
 PROFESSIONAL_CODES = {
@@ -40,13 +42,98 @@ def _required_text(value: Any, name: str) -> str:
     return text
 
 
+def _business_today() -> date:
+    return datetime.now(ZoneInfo("Asia/Shanghai")).date()
+
+
+def calculate_plan_date(
+    *,
+    base_date: str = "今天",
+    offset_years: int = 0,
+    offset_months: int = 0,
+    offset_weeks: int = 0,
+    offset_days: int = 0,
+    boundary: str = "无",
+    weekday: int = 0,
+    weekday_direction: str = "本周",
+) -> dict[str, str]:
+    """Execute a model-produced calendar instruction in the business timezone."""
+    if base_date in {"今天", "今日"}:
+        current = _business_today()
+    else:
+        current = datetime.strptime(
+            _date_time(base_date, end=False), "%Y-%m-%d %H:%M:%S"
+        ).date()
+
+    month_index = current.year * 12 + current.month - 1 + offset_years * 12 + offset_months
+    year, month_zero = divmod(month_index, 12)
+    month = month_zero + 1
+    day = min(current.day, calendar.monthrange(year, month)[1])
+    current = date(year, month, day) + timedelta(weeks=offset_weeks, days=offset_days)
+
+    if boundary == "周初":
+        current -= timedelta(days=current.weekday())
+    elif boundary == "周末":
+        current += timedelta(days=6 - current.weekday())
+    elif boundary == "月初":
+        current = current.replace(day=1)
+    elif boundary == "月末":
+        current = current.replace(day=calendar.monthrange(current.year, current.month)[1])
+    elif boundary in {"季度初", "季度末"}:
+        quarter_month = ((current.month - 1) // 3) * 3 + 1
+        if boundary == "季度初":
+            current = date(current.year, quarter_month, 1)
+        else:
+            end_month = quarter_month + 2
+            current = date(
+                current.year, end_month,
+                calendar.monthrange(current.year, end_month)[1],
+            )
+    elif boundary == "年初":
+        current = date(current.year, 1, 1)
+    elif boundary == "年末":
+        current = date(current.year, 12, 31)
+    elif boundary != "无":
+        raise ValueError("日期边界必须是无、周初、周末、月初、月末、季度初、季度末、年初或年末")
+
+    if weekday:
+        if weekday not in range(1, 8):
+            raise ValueError("星期必须在1到7之间")
+        delta = weekday - 1 - current.weekday()
+        if weekday_direction == "下一个":
+            delta = delta % 7 or 7
+        elif weekday_direction == "上一个":
+            delta = -((-delta) % 7 or 7)
+        elif weekday_direction != "本周":
+            raise ValueError("星期方向必须是本周、下一个或上一个")
+        current += timedelta(days=delta)
+
+    text = current.isoformat()
+    return {
+        "date": text,
+        "startDateTime": f"{text} 00:00:00",
+        "endDateTime": f"{text} 23:59:59",
+    }
+
+
 def _date_time(value: str, *, end: bool) -> str:
     text = _required_text(value, "巡检日期")
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise ValueError("巡检日期必须是 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS") from exc
-    if "T" not in text and " " not in text:
+    relative_dates = {
+        "今天": _business_today,
+        "今日": _business_today,
+        "明天": lambda: _business_today() + timedelta(days=1),
+    }
+    if text in relative_dates:
+        parsed = datetime.combine(relative_dates[text](), datetime.min.time())
+    else:
+        normalized = text.replace(".", "-").replace("/", "-")
+        try:
+            parsed = datetime.fromisoformat(normalized)
+        except ValueError as exc:
+            raise ValueError(
+                "巡检日期必须是今天、明天、YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS"
+            ) from exc
+    if text in relative_dates or ("T" not in text and " " not in text):
         parsed = parsed.replace(hour=23, minute=59, second=59) if end else parsed.replace(
             hour=0, minute=0, second=0
         )

@@ -10,7 +10,9 @@ from core.artifacts import make_artifact_result_tool
 from core.steps import with_progress
 from agents.work_order_scheduling.shared.auth import ApiError
 from agents.work_order_scheduling.shared.client import get_shared_client
-from .service import assemble_plan, professional_area_code, professional_code
+from .service import (
+    assemble_plan, calculate_plan_date, professional_area_code, professional_code,
+)
 
 
 _ROUTE_KEY_FIELDS = (
@@ -99,6 +101,27 @@ def get_plan_ownership_units(
         {"code": professional_area_code(professional)},
     )
     return _response_data(result)
+
+
+@tool("calculate_plan_calendar_date")
+def calculate_plan_calendar_date(
+    base_date: str = "今天",
+    offset_years: int = 0,
+    offset_months: int = 0,
+    offset_weeks: int = 0,
+    offset_days: int = 0,
+    boundary: Literal[
+        "无", "周初", "周末", "月初", "月末", "季度初", "季度末", "年初", "年末"
+    ] = "无",
+    weekday: int = 0,
+    weekday_direction: Literal["本周", "下一个", "上一个"] = "本周",
+) -> dict[str, str]:
+    """执行自然语言时间对应的结构化日历计算；基准默认是上海时区的今天。"""
+    return calculate_plan_date(
+        base_date=base_date, offset_years=offset_years, offset_months=offset_months,
+        offset_weeks=offset_weeks, offset_days=offset_days, boundary=boundary,
+        weekday=weekday, weekday_direction=weekday_direction,
+    )
 
 
 @tool("get_plan_projects")
@@ -240,6 +263,7 @@ assemble_plan_creation = with_progress(
 )
 
 TOOLS = [
+    calculate_plan_calendar_date,
     get_plan_ownership_units,
     get_plan_projects,
     get_work_nature_tree,

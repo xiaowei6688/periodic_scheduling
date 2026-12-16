@@ -2,11 +2,12 @@
 
 import json
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize_artifact_delivery
 from core.registry import AgentRegistry
-from agents.work_order_scheduling.plan_creation.service import assemble_plan
+from agents.work_order_scheduling.plan_creation.service import assemble_plan, calculate_plan_date
 from agents.work_order_scheduling.plan_creation.tools import (
     assemble_plan_creation,
     get_plan_ownership_units,
@@ -26,6 +27,22 @@ BASE_INPUT = {
 
 
 class TestPlanAssembly(unittest.TestCase):
+    @patch(
+        "agents.work_order_scheduling.plan_creation.service._business_today",
+        return_value=date(2026, 12, 16),
+    )
+    def test_structured_calendar_calculation(self, _today):
+        self.assertEqual(
+            calculate_plan_date(boundary="月末")["date"], "2026-12-31"
+        )
+        self.assertEqual(
+            calculate_plan_date(offset_months=1, boundary="月末")["date"],
+            "2027-01-31",
+        )
+        self.assertEqual(
+            calculate_plan_date(offset_years=1, boundary="季度末")["date"],
+            "2027-12-31",
+        )
     def test_weekly_fixed_plan_uses_word_contract_fields(self):
         result = assemble_plan(
             **BASE_INPUT,
@@ -152,6 +169,24 @@ class TestPlanAssembly(unittest.TestCase):
     def test_cycle_defaults_to_once(self):
         result = assemble_plan(**BASE_INPUT, inspection_frequency="周期内")
         self.assertEqual(result["withinCycleTimes"], "1")
+
+    @patch(
+        "agents.work_order_scheduling.plan_creation.service._business_today",
+        return_value=date(2026, 12, 16),
+    )
+    def test_today_is_resolved_by_business_timezone_in_assembler(self, _today):
+        result = assemble_plan(
+            **{
+                **BASE_INPUT,
+                "pre_start_date": "今天",
+                "pre_end_date": "2026.12.31",
+            },
+            inspection_frequency="周",
+        )
+        self.assertEqual(result["preStartDate"], "2026-12-16 00:00:00")
+        self.assertEqual(result["preEndDate"], "2026-12-31 23:59:59")
+        self.assertEqual(result["executionMode"], "随机天")
+        self.assertEqual(result["randomInspectionTimes"], "1")
 
     def test_custom_month_interval_is_supported(self):
         result = assemble_plan(
@@ -316,6 +351,7 @@ class TestPlanLookupTools(unittest.TestCase):
         self.assertEqual(
             [item.name for item in spec.tools],
             [
+                "calculate_plan_calendar_date",
                 "get_plan_ownership_units",
                 "get_plan_projects",
                 "get_work_nature_tree",

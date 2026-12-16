@@ -34,6 +34,9 @@ SYSTEM_PROMPT = """\
    调用组装工具时，inspection_frequency 统一传“天、周、月、周期内、自定义”之一；
    execution_mode 统一传“固定天”或“随机天”。次数放到对应次数字段，不要拼进时间维度文本。
 7. 用户没给计划集名称时，用“对象或项目 + 二级作业性质 + 起止日期”生成简洁名称。
+   对“今天、本月最后一天、下个月月初、三周后的周五、明年季度末”等相对或日历表达，
+   必须先将语义拆成偏移量、边界、星期规则并调用 calculate_plan_calendar_date，禁止模型心算。
+   将工具返回的 date 传入 pre_start_date/pre_end_date。含节假日或工作日时没有业务日历依据，必须追问。
 8. 缺少专业、二级作业性质或起止日期时先追问。仅当用户明确要求固定执行却没给具体日子时，
    才追问周几或几号；只说“每周”或“每月”不属于固定执行。
 9. 调用 assemble_plan_creation 时，professional 传中文专业；area_code、project_id、work_nature、
