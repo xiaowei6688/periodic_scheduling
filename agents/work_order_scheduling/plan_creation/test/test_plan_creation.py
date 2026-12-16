@@ -109,6 +109,25 @@ class TestPlanAssembly(unittest.TestCase):
             result["timePeriod"],
             "08:30:00-12:00:00;13:30:00-17:30:00;18:30:00-20:00:00",
         )
+        self.assertEqual(result["dailyInspectionFrequency"], "3")
+
+    def test_multiple_time_periods_override_daily_frequency_with_period_count(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="天",
+            daily_inspection_frequency=1,
+            time_periods=["08:30-12:00", "13:30-17:30"],
+        )
+        self.assertEqual(result["dailyInspectionFrequency"], "2")
+
+    def test_single_time_period_preserves_explicit_daily_frequency(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="天",
+            daily_inspection_frequency=2,
+            time_periods=["08:30-17:30"],
+        )
+        self.assertEqual(result["dailyInspectionFrequency"], "2")
 
     def test_named_time_periods_are_normalized(self):
         cases = {
@@ -180,6 +199,14 @@ class TestPlanAssembly(unittest.TestCase):
     def test_cycle_defaults_to_once(self):
         result = assemble_plan(**BASE_INPUT, inspection_frequency="周期内")
         self.assertEqual(result["withinCycleTimes"], "1")
+
+    def test_cycle_uses_explicit_execution_count(self):
+        result = assemble_plan(
+            **BASE_INPUT,
+            inspection_frequency="周期内",
+            within_cycle_times=4,
+        )
+        self.assertEqual(result["withinCycleTimes"], "4")
 
     @patch(
         "agents.work_order_scheduling.plan_creation.service._business_today",

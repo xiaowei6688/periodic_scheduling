@@ -279,6 +279,14 @@ def assemble_plan(
         raise ValueError("巡检结束日期不能早于开始日期")
     picture_code = _picture_type_code(picture_type)
 
+    time_period = _time_period(time_periods)
+    time_period_count = len(time_period.split(";"))
+    daily_frequency = (
+        time_period_count
+        if time_period_count > 1
+        else _positive_int(daily_inspection_frequency, "每天巡检次数")
+    )
+
     result: dict[str, Any] = {
         "planSetName": _required_text(plan_set_name, "计划集名称"),
         "areaCode": str(area_code or "").strip(),
@@ -290,10 +298,8 @@ def assemble_plan(
         "trackType": str(track_type or "").strip(),
         "isValidate": str(is_validate or "1").strip(),
         "inspectionFrequency": frequency,
-        "dailyInspectionFrequency": str(
-            _positive_int(daily_inspection_frequency, "每天巡检次数")
-        ),
-        "timePeriod": _time_period(time_periods),
+        "dailyInspectionFrequency": str(daily_frequency),
+        "timePeriod": time_period,
         "pictureType": picture_code,
         "towerLabels": str(tower_labels or "").strip(),
         "preStartDate": start,
