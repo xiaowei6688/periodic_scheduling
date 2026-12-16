@@ -22,6 +22,10 @@ _ROUTE_NAME_FIELDS = (
     "title", "label", "name", "dictValue", "routeTypeName", "trackTypeName",
 )
 _ROUTE_DEVICE_TYPES = {"输电": "tms", "配电": "dms", "变电": "sms"}
+_WORK_NATURE_KEY_FIELDS = (
+    "dictKey", "code", "key", "value", "id", "guid", "workNatureSub",
+)
+_TREE_CHILD_FIELDS = ("children", "childList", "nodes")
 
 
 def _response_data(result: dict[str, Any]) -> Any:
@@ -89,6 +93,41 @@ def _route_type_index(value: Any) -> dict[str, str]:
 
     visit(value)
     return index
+
+
+def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
+    target = str(work_nature_sub).strip()
+
+    def find(item: Any) -> str | None:
+        if isinstance(item, list):
+            for child in item:
+                result = find(child)
+                if result is not None:
+                    return result
+            return None
+        if not isinstance(item, dict):
+            return None
+        children = next(
+            (item[field] for field in _TREE_CHILD_FIELDS
+             if isinstance(item.get(field), list)),
+            [],
+        )
+        node_key = next(
+            (str(item[field]).strip() for field in _WORK_NATURE_KEY_FIELDS
+             if item.get(field) not in (None, "")),
+            "",
+        )
+        if node_key == target and not children:
+            remark = str(item.get("remark") or "").strip()
+            if not remark:
+                raise ValueError(f"二级作业性质 {target!r} 的叶子节点缺少 remark")
+            return remark
+        return find(children)
+
+    result = find(value)
+    if result is None:
+        raise ValueError(f"作业性质树中未找到叶子节点 {target!r}")
+    return result
 
 
 @tool("get_plan_ownership_units")
@@ -195,7 +234,6 @@ def get_selectable_route_types(
 def _assemble_plan_creation(
     plan_set_name: str,
     professional: Literal["输电", "配电", "变电"],
-    work_nature: str,
     work_nature_sub: str,
     pre_start_date: str,
     pre_end_date: str,
@@ -218,6 +256,11 @@ def _assemble_plan_creation(
     tower_labels: str = "",
 ) -> dict[str, Any]:
     """校验并组装前端计划集预填 JSON。professional 必须传用户表达的中文专业；固定周/月必须传具体日子；不包含 lineList。"""
+    tree = _response_data(get_shared_client().get(
+        "/api/zxhc-system/dict-biz/dictionary-tree",
+        {"code": "work_nature_tree"},
+    ))
+    work_nature = _work_nature_remark(tree, work_nature_sub)
     return assemble_plan(
         plan_set_name=plan_set_name,
         professional=professional,

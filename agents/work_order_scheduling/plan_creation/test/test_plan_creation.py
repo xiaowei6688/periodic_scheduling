@@ -13,6 +13,7 @@ from agents.work_order_scheduling.plan_creation.tools import (
     get_plan_ownership_units,
     get_route_type_tree,
     get_selectable_route_types,
+    _work_nature_remark,
 )
 
 
@@ -24,6 +25,16 @@ BASE_INPUT = {
     "pre_start_date": "2027-01-01",
     "pre_end_date": "2027-01-31",
 }
+
+WORK_NATURE_TREE = [{
+    "dictKey": "channel-parent",
+    "children": [{
+        "dictKey": "d-example",
+        "dictValue": "通道巡检",
+        "remark": "2",
+        "children": [],
+    }],
+}]
 
 
 class TestPlanAssembly(unittest.TestCase):
@@ -206,7 +217,9 @@ class TestPlanAssembly(unittest.TestCase):
                 execution_mode="固定天",
             )
 
-    def test_artifact_tool_delivers_full_plan_to_frontend(self):
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_artifact_tool_delivers_full_plan_to_frontend(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         store = MemoryArtifactStore()
         run_id = store.begin_run("test-thread")
         tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
@@ -221,9 +234,16 @@ class TestPlanAssembly(unittest.TestCase):
 
         self.assertEqual(response["artifact"]["type"], "plan_creation")
         self.assertEqual(delivered[0][1]["inspectionFrequency"], "天")
+        self.assertEqual(delivered[0][1]["workNature"], "2")
+        self.assertEqual(delivered[0][1]["workNatureSub"], "d-example")
+        self.assertNotEqual(
+            delivered[0][1]["workNature"], delivered[0][1]["workNatureSub"]
+        )
         self.assertEqual(delivered[0][0].producer, "plan_creation")
 
-    def test_artifact_tool_maps_distribution_to_tms(self):
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_artifact_tool_maps_distribution_to_tms(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         store = MemoryArtifactStore()
         run_id = store.begin_run("test-thread")
         tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
@@ -256,6 +276,13 @@ class TestPlanAssembly(unittest.TestCase):
 
 
 class TestPlanLookupTools(unittest.TestCase):
+    def test_work_nature_comes_from_leaf_remark(self):
+        self.assertEqual(_work_nature_remark(WORK_NATURE_TREE, "d-example"), "2")
+
+    def test_work_nature_requires_leaf_remark(self):
+        tree = [{"dictKey": "leaf", "remark": "", "children": []}]
+        with self.assertRaisesRegex(ValueError, "缺少 remark"):
+            _work_nature_remark(tree, "leaf")
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_unit_lookup_uses_area_dictionary_code(self, get_client):
         get_client.return_value.get.return_value = {"code": 200, "data": [

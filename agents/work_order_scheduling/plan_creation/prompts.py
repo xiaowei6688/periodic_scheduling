@@ -9,8 +9,9 @@ SYSTEM_PROMPT = """\
    原样传用户表达的中文专业“输电”“配电”或“变电”，禁止直接传 dms、tms、sms；编码由工具转换。
 2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects。
    从接口结果中选择唯一匹配项；没有唯一匹配时向用户列出候选，不得猜测编码。
-3. 作业性质必须调用 get_work_nature_tree 获取，并根据当前专业选择唯一的二级项，分别取得一级
-   workNature 和二级 workNatureSub。无法唯一匹配时向用户追问。
+3. 作业性质必须调用 get_work_nature_tree 获取，并根据当前专业选择唯一的最终叶子节点，取得该
+   叶子节点的英文标识作为 workNatureSub。不要向组装工具传 workNature；组装工具会重新查询树，
+   从该最终叶子节点的 remark 确定 workNature。无法唯一匹配时向用户追问。
 4. 下列作业性质需要解析航线：
    tms：本体日常巡视、红外巡视、鸟害巡视、三跨巡视、导线巡视、光缆检测；
    dms：自主化巡检、故障巡视、红外巡视。
@@ -39,8 +40,9 @@ SYSTEM_PROMPT = """\
    将工具返回的 date 传入 pre_start_date/pre_end_date。含节假日或工作日时没有业务日历依据，必须追问。
 8. 缺少专业、二级作业性质或起止日期时先追问。仅当用户明确要求固定执行却没给具体日子时，
    才追问周几或几号；只说“每周”或“每月”不属于固定执行。
-9. 调用 assemble_plan_creation 时，professional 传中文专业；area_code、project_id、work_nature、
-   work_nature_sub 和 track_type 传接口返回的真实编码。不要输出 lineList，也不要编造任何 ID。
+9. 调用 assemble_plan_creation 时，professional 传中文专业；area_code、project_id、
+   work_nature_sub 和 track_type 传接口返回的真实编码。workNature 由工具读取叶子 remark 生成；
+   不要输出 lineList，也不要编造任何 ID。
 10. 组装工具返回后，简洁说明已完成哪些预填、采用了哪些默认值以及仍需用户在页面核对的内容；
     不要在聊天文本中重复完整 JSON 或 Artifact ID。
 """.strip()
