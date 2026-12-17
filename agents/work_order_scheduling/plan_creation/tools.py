@@ -431,6 +431,38 @@ assemble_plan_creation = with_progress(
     title="组装计划集预填数据",
 )
 
+calculate_plan_calendar_date = with_progress(
+    calculate_plan_calendar_date,
+    title="计算计划日期",
+)
+get_plan_voltage_levels = with_progress(
+    get_plan_voltage_levels,
+    title="查询电压等级",
+)
+get_plan_lines = with_progress(
+    get_plan_lines,
+    title="查询线路",
+)
+get_selectable_route_types = with_progress(
+    get_selectable_route_types,
+    title="查询可选航线类型",
+)
+
+get_plan_ownership_units = with_progress(
+    get_plan_ownership_units,
+    title="分析归属单位",
+)
+
+get_plan_projects = with_progress(
+    get_plan_projects,
+    title="分析归属项目",
+)
+
+get_work_nature_tree = with_progress(
+    get_work_nature_tree,
+    title="解析作业性质",
+)
+
 TOOLS = [
     calculate_plan_calendar_date,
     get_plan_ownership_units,

@@ -9,6 +9,7 @@ from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize
 from core.registry import AgentRegistry
 from agents.work_order_scheduling.plan_creation.service import assemble_plan, calculate_plan_date
 from agents.work_order_scheduling.plan_creation.tools import (
+    TOOLS,
     assemble_plan_creation,
     get_plan_lines,
     get_plan_ownership_units,
@@ -577,6 +578,16 @@ class TestPlanLookupTools(unittest.TestCase):
                 "assemble_plan_creation",
             ],
         )
+
+    def test_user_facing_tool_step_titles_are_chinese(self):
+        titles = {
+            tool.name: (tool.metadata or {}).get("axis_display_title")
+            for tool in TOOLS
+        }
+        self.assertEqual(titles["calculate_plan_calendar_date"], "计算计划日期")
+        self.assertEqual(titles["get_plan_voltage_levels"], "查询电压等级")
+        self.assertEqual(titles["get_plan_lines"], "查询线路")
+        self.assertEqual(titles["get_selectable_route_types"], "查询可选航线类型")
 
 
 if __name__ == "__main__":
