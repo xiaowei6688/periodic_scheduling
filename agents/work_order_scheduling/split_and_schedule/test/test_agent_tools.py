@@ -106,7 +106,7 @@ class TestAgentTools(unittest.TestCase):
         )
 
         self.assertEqual(handoff.metadata["axis_handoff_label"], "工单拆分与排班")
-        self.assertEqual(handoff.metadata["axis_display_title"], "进行「工单拆分与排班」")
+        self.assertEqual(handoff.metadata["axis_display_title"], "「工单拆分与排班」任务交接")
 
     def test_supervisor_step_distinguishes_analysis_and_summary(self):
         events = []
@@ -140,9 +140,9 @@ class TestAgentTools(unittest.TestCase):
 
         started = [event.title for event in events if event.status == "in_progress"]
         self.assertEqual(started, [
-            "总调度分析任务中",
-            "工单拆分与排班处理中",
-            "总调度汇总结果中",
+            "总调度分析任务",
+            "工单拆分与排班任务",
+            "总调度汇总结果",
         ])
 
     def test_submission_approval_uses_existing_framework_contract(self):

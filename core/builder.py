@@ -421,7 +421,7 @@ class GraphBuilder:
                     spec.name,
                     f"把任务交给「{spec.name}」专家处理。{spec.description}",
                     display_name=spec.display_name or spec.name,
-                    display_title=f"进行「{spec.display_name or spec.name}」",
+                    display_title=f"执行「{spec.display_name or spec.name}」",
                 )
                 for spec in self.specs
             ]

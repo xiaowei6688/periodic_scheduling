@@ -132,9 +132,9 @@ class _StepTrackerBase:
     def _agent_title(self, node: str, supervisor: str) -> str:
         if node == supervisor:
             return (
-                "总调度分析任务中"
+                "总调度分析任务"
                 if self._supervisor_runs_started == 0
-                else "总调度汇总结果中"
+                else "总调度汇总结果"
             )
         if node.startswith("router_"):
             name = node[len("router_"):]
