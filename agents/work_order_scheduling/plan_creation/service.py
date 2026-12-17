@@ -270,6 +270,7 @@ def assemble_plan(
     time_periods: list[str] | None = None,
     picture_type: str = "可见光",
     tower_labels: str = "",
+    line_list: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     frequency = _inspection_frequency(inspection_frequency)
 
@@ -304,6 +305,7 @@ def assemble_plan(
         "towerLabels": str(tower_labels or "").strip(),
         "preStartDate": start,
         "preEndDate": end,
+        "lineList": list(line_list or []),
     }
 
     mode = _execution_mode(execution_mode) or _execution_mode(inspection_frequency)

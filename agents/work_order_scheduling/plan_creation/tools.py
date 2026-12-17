@@ -130,6 +130,68 @@ def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
     return result
 
 
+def _voltage_levels(value: Any) -> list[dict[str, str]]:
+    levels: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for group in value if isinstance(value, list) else []:
+        if not isinstance(group, dict) or group.get("hasChildren") is not True:
+            continue
+        children = group.get("children")
+        if not isinstance(children, list):
+            continue
+        for child in children:
+            if not isinstance(child, dict):
+                continue
+            voltage_level = str(child.get("cuGuid") or "").strip()
+            parent_guid = str(child.get("parentGuid") or "").strip()
+            if not voltage_level or not parent_guid:
+                continue
+            identity = (voltage_level, parent_guid)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            levels.append({
+                "name": str(child.get("name") or voltage_level).strip(),
+                "voltageLevel": voltage_level,
+                "parentGuid": parent_guid,
+            })
+    return levels
+
+
+def _lines(value: Any, voltage_level: str) -> list[dict[str, str]]:
+    lines: list[dict[str, str]] = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        line_guid = str(item.get("lineGuid") or "").strip()
+        line_name = str(item.get("lineName") or "").strip()
+        if line_guid and line_name:
+            lines.append({
+                "lineGuid": line_guid,
+                "lineName": line_name,
+                "voltageLevel": voltage_level,
+            })
+    return lines
+
+
+def _fetch_plan_lines(
+    professional: Literal["输电", "配电", "变电"],
+    voltage_level: str,
+    parent_guid: str,
+) -> list[dict[str, str]]:
+    normalized_voltage = str(voltage_level).strip()
+    result = get_shared_client().post(
+        "/api/data-server/imageLib/getImageLibLineList",
+        {
+            "professionalCategory": professional_code(professional),
+            "voltageLevel": normalized_voltage,
+            "parentGuid": str(parent_guid).strip(),
+            "towerTag": "",
+        },
+    )
+    return _lines(_response_data(result), normalized_voltage)
+
+
 @tool("get_plan_ownership_units")
 def get_plan_ownership_units(
     professional: Literal["输电", "配电", "变电"],
@@ -171,6 +233,44 @@ def get_plan_projects(professional: Literal["输电", "配电", "变电"]) -> An
         {"professionalCategory": professional_code(professional)},
     )
     return _response_data(result)
+
+
+@tool("get_plan_voltage_levels")
+def get_plan_voltage_levels(
+    professional: Literal["输电", "配电", "变电"],
+    dept_code: str = "",
+) -> list[dict[str, str]]:
+    """查询专业和可选部门下的电压分组；返回电压等级及线路查询所需 parentGuid。"""
+    result = get_shared_client().post(
+        "/api/data-server/imageLib/getTmsVoltageLevel",
+        {
+            "deptCode": str(dept_code or "").strip(),
+            "professionalCategory": professional_code(professional),
+            "towerTag": "",
+        },
+    )
+    return _voltage_levels(_response_data(result))
+
+
+@tool("get_plan_lines")
+def get_plan_lines(
+    professional: Literal["输电", "配电", "变电"],
+    voltage_level: str,
+    parent_guid: str,
+    line_name: str = "",
+) -> dict[str, Any]:
+    """查询线路；可按名称过滤，最多向模型返回 20 条候选及匹配总数。"""
+    lines = _fetch_plan_lines(professional, voltage_level, parent_guid)
+    query = str(line_name or "").strip().casefold()
+    matches = [
+        line for line in lines
+        if not query or query in line["lineName"].casefold()
+    ]
+    return {
+        "lines": matches[:20],
+        "totalMatches": len(matches),
+        "hasMore": len(matches) > 20,
+    }
 
 
 @tool("get_work_nature_tree")
@@ -238,6 +338,9 @@ def _assemble_plan_creation(
     pre_start_date: str,
     pre_end_date: str,
     inspection_frequency: str,
+    voltage_level: str,
+    voltage_parent_guid: str,
+    line_guids: list[str],
     area_code: str = "",
     project_id: str = "",
     inspection_method: str = "1",
@@ -255,12 +358,34 @@ def _assemble_plan_creation(
     picture_type: str = "可见光",
     tower_labels: str = "",
 ) -> dict[str, Any]:
-    """校验并组装前端计划集预填 JSON。professional 必须传用户表达的中文专业；固定周/月必须传具体日子；不包含 lineList。"""
+    """校验并组装前端计划集预填 JSON；线路会重新查询后端并生成 lineList。"""
     tree = _response_data(get_shared_client().get(
         "/api/zxhc-system/dict-biz/dictionary-tree",
         {"code": "work_nature_tree"},
     ))
     work_nature = _work_nature_remark(tree, work_nature_sub)
+    selected_guids = list(dict.fromkeys(
+        str(value).strip() for value in line_guids if str(value).strip()
+    ))
+    if not selected_guids:
+        raise ValueError("至少选择一条线路后才能组装 lineList")
+    available_lines = _fetch_plan_lines(
+        professional=professional,
+        voltage_level=voltage_level,
+        parent_guid=voltage_parent_guid,
+    )
+    lines_by_guid = {line["lineGuid"]: line for line in available_lines}
+    missing = [guid for guid in selected_guids if guid not in lines_by_guid]
+    if missing:
+        raise ValueError("所选线路不属于当前电压分组：" + ", ".join(missing))
+    line_list = [
+        {
+            "jobObjectGuid": lines_by_guid[guid]["lineGuid"],
+            "voltageLevel": str(voltage_level).strip(),
+            "jobObject": lines_by_guid[guid]["lineName"],
+        }
+        for guid in selected_guids
+    ]
     return assemble_plan(
         plan_set_name=plan_set_name,
         professional=professional,
@@ -285,6 +410,7 @@ def _assemble_plan_creation(
         time_periods=time_periods,
         picture_type=picture_type,
         tower_labels=tower_labels,
+        line_list=line_list,
     )
 
 
@@ -309,6 +435,8 @@ TOOLS = [
     calculate_plan_calendar_date,
     get_plan_ownership_units,
     get_plan_projects,
+    get_plan_voltage_levels,
+    get_plan_lines,
     get_work_nature_tree,
     get_selectable_route_types,
     assemble_plan_creation,
