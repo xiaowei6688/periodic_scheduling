@@ -6,11 +6,16 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from agents.work_order_scheduling.shared import ApiError
 from agents.work_order_scheduling.split_and_schedule.tools.rework_orders import (
     build_rework_set,
+    fetch_existing_orders,
     filter_reworkable,
     normalize_existing,
     order_date_span,
@@ -42,6 +47,74 @@ def raw_order(**overrides) -> dict:
     }
     base.update(overrides)
     return base
+
+
+class TestFetchExistingOrders(unittest.TestCase):
+    def test_pages_are_fetched_concurrently_and_merged_in_page_order(self):
+        started = threading.Barrier(2)
+
+        class FakeClient:
+            def post(self, _path, body):
+                page = body["current"]
+                if page in {2, 3}:
+                    started.wait(timeout=1)
+                if page == 2:
+                    time.sleep(0.02)
+                return {
+                    "code": 200,
+                    "data": {
+                        "records": [{"workOrderGuid": f"page-{page}"}],
+                        "current": page,
+                        "size": 1,
+                        "pages": 3,
+                        "total": 3,
+                    },
+                }
+
+        with patch(
+            "agents.work_order_scheduling.split_and_schedule.tools."
+            "rework_orders.get_shared_client",
+            return_value=FakeClient(),
+        ):
+            rows = fetch_existing_orders(
+                "2026-12-01 00:00:00",
+                "2026-12-31 23:59:59",
+                page_size=1,
+                concurrency=2,
+            )
+
+        self.assertEqual(
+            [row["workOrderGuid"] for row in rows],
+            ["page-1", "page-2", "page-3"],
+        )
+
+    def test_incomplete_pagination_is_rejected(self):
+        class FakeClient:
+            def post(self, _path, body):
+                page = body["current"]
+                return {
+                    "code": 200,
+                    "data": {
+                        "records": [{"workOrderGuid": f"page-{page}"}],
+                        "current": page,
+                        "size": 1,
+                        "pages": 2,
+                        "total": 3,
+                    },
+                }
+
+        with patch(
+            "agents.work_order_scheduling.split_and_schedule.tools."
+            "rework_orders.get_shared_client",
+            return_value=FakeClient(),
+        ):
+            with self.assertRaisesRegex(ApiError, "分页不完整"):
+                fetch_existing_orders(
+                    "2026-12-01 00:00:00",
+                    "2026-12-31 23:59:59",
+                    page_size=1,
+                    concurrency=2,
+                )
 
 
 class TestFilter(unittest.TestCase):

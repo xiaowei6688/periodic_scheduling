@@ -219,6 +219,24 @@ class TestCalendar(unittest.TestCase):
         self.assertIsNone(cal.can_place(order, "2026-12-01", enforce_quota=True))
         self.assertIsNotNone(cal.can_place(order, "2026-12-01", enforce_quota=False))
 
+    def test_day_index_follows_place_remove_and_snapshot_restore(self):
+        cal = Calendar()
+        cal.place("A", "2026-12-01", [(30600, 34200)], 3600)
+        cal.place("B", "2026-12-02", [(30600, 37800)], 7200)
+        snapshot = cal.snapshot()
+
+        saved = cal.remove("A")
+        cal.place("A", "2026-12-02", [(37800, 41400)], 3600)
+        self.assertEqual(cal.occupants("2026-12-01"), [])
+        self.assertEqual(cal.occupants("2026-12-02"), ["B", "A"])
+        self.assertEqual(cal.load_seconds("2026-12-02"), 10800)
+        self.assertEqual(cal.overlapping_occupants("2026-12-02", 36000, 40000), ["B", "A"])
+
+        cal.restore_snapshot(snapshot)
+        self.assertEqual(cal.occupants("2026-12-01"), ["A"])
+        self.assertEqual(cal.occupants("2026-12-02"), ["B"])
+        self.assertEqual(cal.remove("A"), saved)
+
 
 class TestLayer456(unittest.TestCase):
     """文档2 的 C→B→D 链式重排示例。"""
@@ -296,6 +314,21 @@ class TestLayer456(unittest.TestCase):
 
         self.assertEqual(result.entry, "insert_rework")
         self.assertEqual([step.moved_guid for step in result.rework_steps], ["B", "D"])
+
+    def test_quota_pruning_keeps_feasible_single_move_chain(self):
+        window = ("2026-12-01 00:00:00", "2026-12-02 23:59:59")
+        old = [old_order(
+            "A", 3600,
+            "2026-12-01 08:30:00", "2026-12-01 09:30:00", "9",
+            pre_start=window[0], pre_end=window[1],
+        )]
+        new = [new_order("N", 23040, "2026-12-01 00:00:00", "2026-12-01 23:59:59")]
+
+        result = rework(new, old, *window, enforce_quota=True)
+
+        self.assertEqual(result.entry, "insert_rework")
+        self.assertEqual([step.moved_guid for step in result.rework_steps], ["A"])
+        self.assertEqual(result.changed_old_orders[0]["new_start"][:10], "2026-12-02")
 
     def test_dense_no_solution_falls_back_to_force_insert(self):
         window = ("2026-12-01 00:00:00", "2026-12-10 23:59:59")

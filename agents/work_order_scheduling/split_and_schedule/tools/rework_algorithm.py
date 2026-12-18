@@ -250,45 +250,72 @@ class Calendar:
     def __init__(self) -> None:
         # guid -> {"date": day, "seconds": int, "frags": [(s,e), ...]}
         self.slots: dict[str, dict] = {}
+        # day -> 按 slots 插入顺序排列的 guid；只用于缩小日历查询范围。
+        self._by_day: dict[str, dict[str, None]] = {}
+
+    def _add_to_day(self, guid: str, day: str) -> None:
+        self._by_day.setdefault(day, {})[guid] = None
+
+    def _remove_from_day(self, guid: str, day: str) -> None:
+        guids = self._by_day.get(day)
+        if guids is None:
+            return
+        guids.pop(guid, None)
+        if not guids:
+            self._by_day.pop(day, None)
+
+    def _rebuild_day_index(self) -> None:
+        self._by_day = {}
+        for guid, slot in self.slots.items():
+            self._add_to_day(guid, slot["date"])
 
     def place(self, guid: str, day: str, frags: list[tuple[int, int]], seconds: int) -> None:
+        previous = self.slots.get(guid)
+        if previous is not None and previous["date"] != day:
+            self._remove_from_day(guid, previous["date"])
         self.slots[guid] = {"date": day, "seconds": seconds, "frags": list(frags)}
+        if previous is None or previous["date"] != day:
+            self._add_to_day(guid, day)
 
     def remove(self, guid: str) -> Optional[dict]:
-        return self.slots.pop(guid, None)
+        saved = self.slots.pop(guid, None)
+        if saved is not None:
+            self._remove_from_day(guid, saved["date"])
+        return saved
 
     def restore(self, guid: str, saved: Optional[dict]) -> None:
         if saved is None:
-            self.slots.pop(guid, None)
+            self.remove(guid)
         else:
-            self.slots[guid] = saved
+            self.place(guid, saved["date"], saved["frags"], saved["seconds"])
 
     def snapshot(self) -> dict:
         return {g: dict(v) for g, v in self.slots.items()}
 
     def restore_snapshot(self, snap: dict) -> None:
         self.slots = {g: dict(v) for g, v in snap.items()}
+        self._rebuild_day_index()
 
     def occupied(self, day: str) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
-        for slot in self.slots.values():
-            if slot["date"] == day:
-                out.extend(slot["frags"])
+        for guid in self._by_day.get(day, {}):
+            out.extend(self.slots[guid]["frags"])
         return sorted(out)
 
     def occupants(self, day: str) -> list[str]:
-        return [g for g, slot in self.slots.items() if slot["date"] == day]
+        return list(self._by_day.get(day, {}))
 
     def overlapping_occupants(self, day: str, start: int, end: int) -> list[str]:
-        return [
-            guid for guid, slot in self.slots.items()
-            if slot["date"] == day
-            and any(frag_start < end and frag_end > start
-                    for frag_start, frag_end in slot["frags"])
-        ]
+        out: list[str] = []
+        for guid in self._by_day.get(day, {}):
+            slot = self.slots[guid]
+            if any(frag_start < end and frag_end > start
+                   for frag_start, frag_end in slot["frags"]):
+                out.append(guid)
+        return out
 
     def load_seconds(self, day: str) -> int:
-        return sum(slot["seconds"] for slot in self.slots.values() if slot["date"] == day)
+        return sum(self.slots[guid]["seconds"] for guid in self._by_day.get(day, {}))
 
     def free_intervals(self, day: str, windows: list[tuple[int, int]]) -> list[tuple[int, int]]:
         occ = self.occupied(day)
@@ -376,15 +403,24 @@ class Scheduler:
             return False
         return d.isoweekday() in self.skip_weekdays or day in self.holidays
 
+    @staticmethod
+    def _preferred_start(order: dict) -> Optional[int]:
+        infrared = is_airport_infrared(order.get("work_nature_sub") or "")
+        return SMS_VISIBLE_START if (order.get("speciality") or "") == "sms" and not infrared else None
+
+    def find_slot_on_day(self, order: dict, day: str) -> Optional[list[tuple[int, int]]]:
+        if self._skip(day):
+            return None
+        cal = self.calendar(order["airport"])
+        return cal.can_place(
+            order, day, self.enforce_quota,
+            preferred_start=self._preferred_start(order),
+        )
+
     def find_slot(self, order: dict) -> Optional[tuple[str, list[tuple[int, int]]]]:
         start, end = movable_window(order, self.window_start, self.window_end)
-        infrared = is_airport_infrared(order.get("work_nature_sub") or "")
-        preferred = SMS_VISIBLE_START if (order.get("speciality") or "") == "sms" and not infrared else None
-        cal = self.calendar(order["airport"])
         for day in iter_days(start, end):
-            if self._skip(day):
-                continue
-            frags = cal.can_place(order, day, self.enforce_quota, preferred_start=preferred)
+            frags = self.find_slot_on_day(order, day)
             if frags is not None:
                 return day, frags
         return None
@@ -524,7 +560,7 @@ def _format_slot(day: str, frags: list[tuple[int, int]]) -> tuple[str, str, int]
 
 
 def _try_place(sched: Scheduler, order: dict, banned: set[str],
-               steps: list[ReworkStep], budget: ReworkSearchBudget,
+               steps: list[ReworkStep], search_budget: ReworkSearchBudget,
                depth: int = 0) -> Optional[bool]:
     """回溯地把 order 放进去（可能引发一条挪动链）。成功返回 True 并累计 steps。
 
@@ -538,42 +574,58 @@ def _try_place(sched: Scheduler, order: dict, banned: set[str],
         return True
 
     start, end = movable_window(order, sched.window_start, sched.window_end)
+    windows = parse_time_windows(effective_time_period(order))
+    infrared = is_airport_infrared(order.get("work_nature_sub") or "")
     for day in iter_days(start, end):
         if sched._skip(day):
             continue
         cal = sched.calendar(order["airport"])
+        free_seconds = sum(e - s for s, e in cal.free_intervals(day, windows))
+        current_load = cal.load_seconds(day)
         candidates = [g for g in cal.occupants(day)
                       if g in sched.reworkable_guids and g not in banned and g != order["guid"]]
         # 抢占候选按「自身规则优先级」排序（文档2 §五：每步按当前工单自身优先级判断）
         candidates.sort(key=lambda g: _priority(sched.orders[g]))
         for occ_guid in candidates:
-            if not budget.take_branch(depth + 1):
+            if not search_budget.take_branch(depth + 1):
                 return None
             occ = sched.orders[occ_guid]
             occ_cal = sched._cal_by_order(occ)
             occ_slot = occ_cal.slots.get(occ_guid)
+
+            # 必要条件剪枝：移走该旧单后仍不够时间或仍超过日配额，
+            # 当前分支必然失败。这里只跳过原算法也无法排入的候选。
+            released_seconds = sum(
+                max(0, min(frag_end, window_end) - max(frag_start, window_start))
+                for frag_start, frag_end in occ_slot["frags"]
+                for window_start, window_end in windows
+            )
+            if free_seconds + released_seconds < order["seconds"]:
+                continue
+            if (sched.enforce_quota
+                    and current_load - occ_slot["seconds"] + order["seconds"] > budget(infrared)):
+                continue
             # 当前候选与递归挪动都发生在同一机场；只保存该机场日历，
             # 避免每个搜索分支复制其他机场的数万条无关旧单。
             snapshot = occ_cal.snapshot()
             steps_len = len(steps)
             occ_cal.remove(occ_guid)
 
-            # 先试探把 order 放进刚腾出来的位置
-            now = sched.find_slot(order)
-            if now is None:
+            # 本轮只改变了 day 的占用；初始整月无空位，因此只需重查当天。
+            frags2 = sched.find_slot_on_day(order, day)
+            if frags2 is None:
                 occ_cal.restore_snapshot(snapshot)
                 del steps[steps_len:]
                 continue
-            day2, frags2 = now
-            sched._cal_by_order(order).place(order["guid"], day2, frags2, order["seconds"])
+            sched._cal_by_order(order).place(order["guid"], day, frags2, order["seconds"])
 
             sub_ok = _try_place(
-                sched, occ, banned | {occ_guid}, steps, budget, depth + 1,
+                sched, occ, banned | {occ_guid}, steps, search_budget, depth + 1,
             )
             if sub_ok is None:
                 occ_cal.restore_snapshot(snapshot)
                 del steps[steps_len:]
-                if budget.exhausted:
+                if search_budget.exhausted:
                     return None
                 continue
 

@@ -108,6 +108,9 @@ class ScheduleSettings:
     rework_search_max_depth: int = 8
     rework_search_max_seconds: float = 120.0
     existing_orders_api_path: str = "/api/main-cycle-server/workOrderInfo/getCycleOrderProjectPlanPage"
+    existing_orders_page_size: int = 500
+    existing_orders_concurrency: int = 4
+    existing_orders_max_pages: int = 500
 
     @classmethod
     def from_env(cls) -> "ScheduleSettings":
@@ -145,6 +148,22 @@ class ScheduleSettings:
         if not api_path.startswith("/"):
             raise ValueError("SCHEDULE_EXISTING_ORDERS_API_PATH 必须以 / 开头")
 
+        existing_orders_page_size = int(
+            value("SCHEDULE_EXISTING_ORDERS_PAGE_SIZE", "500")
+        )
+        existing_orders_concurrency = int(
+            value("SCHEDULE_EXISTING_ORDERS_CONCURRENCY", "4")
+        )
+        existing_orders_max_pages = int(
+            value("SCHEDULE_EXISTING_ORDERS_MAX_PAGES", "500")
+        )
+        if min(
+            existing_orders_page_size,
+            existing_orders_concurrency,
+            existing_orders_max_pages,
+        ) <= 0:
+            raise ValueError("旧工单分页大小、并发数和最大页数必须大于 0")
+
         return cls(
             day_seconds_visible=visible_seconds,
             day_seconds_infrared=infrared_seconds,
@@ -177,6 +196,9 @@ class ScheduleSettings:
             rework_search_max_depth=rework_search_max_depth,
             rework_search_max_seconds=rework_search_max_seconds,
             existing_orders_api_path=api_path,
+            existing_orders_page_size=existing_orders_page_size,
+            existing_orders_concurrency=existing_orders_concurrency,
+            existing_orders_max_pages=existing_orders_max_pages,
         )
 
 
