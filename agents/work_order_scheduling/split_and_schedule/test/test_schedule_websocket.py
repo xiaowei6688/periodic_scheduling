@@ -16,7 +16,7 @@ from agents.work_order_scheduling.split_and_schedule.tools import (
     REQUEST_NAMESPACE,
     schedule_work_orders_from_request,
 )
-from core.api import create_app
+from core.api import ChatRequest, WorkOrderScheduleRequest, create_app
 from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize_artifact_delivery
 from core.steps import StepEvent
 from core.workflow_state import MemoryWorkflowStateStore, bind_workflow_state_store
@@ -122,6 +122,24 @@ class _Runtime:
 
 
 class TestScheduleWebSocket(unittest.TestCase):
+    def test_agent_requests_share_common_request_contract(self):
+        common = {
+            "type": "plan_creation",
+            "thread_id": "thread-1",
+            "payload": {"field": "value"},
+            "message": "请准备计划",
+        }
+        request = ChatRequest.model_validate(common)
+        self.assertEqual(request.message, "请准备计划")
+        self.assertEqual(request.payload["field"], "value")
+        schedule = WorkOrderScheduleRequest.model_validate({
+            **common,
+            "type": "work_order_schedule",
+        })
+        self.assertEqual(schedule.type, "work_order_schedule")
+        with self.assertRaises(ValueError):
+            WorkOrderScheduleRequest.model_validate({**common, "type": "plan_creation"})
+
     def test_plan_creation_welcome_calls_agent_directly_and_returns_examples_in_data(self):
         runtime = _Runtime()
         with TestClient(create_app(runtime)) as client:

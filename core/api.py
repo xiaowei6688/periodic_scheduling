@@ -66,34 +66,23 @@ def _scoped_thread_id(subject: str, thread_id: str) -> str:
 
 
 class ChatRequest(BaseModel):
-    """对话请求。"""
-
-    message: str = Field(min_length=1)
-    thread_id: str = Field(default="")
-
-
-class WorkOrderScheduleRequest(BaseModel):
-    """前端一键排班的结构化 WebSocket 请求。"""
+    """统一聊天、直连 Agent 和结构化请求的基础结构。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["work_order_schedule"]
-    payload: dict[str, Any]
-    thread_id: str = ""
+    type: str | None = Field(default=None, min_length=1)
+    thread_id: str = Field(default="")
+    payload: dict[str, Any] = Field(default_factory=dict)
     message: str | None = Field(default=None, max_length=2000)
+
+
+class WorkOrderScheduleRequest(ChatRequest):
+    """前端一键排班的结构化 WebSocket 请求。"""
+
+    type: Literal["work_order_schedule"]
     enforce_quota: bool = True
     skip_weekdays: list[int] | None = None
     holidays: list[str] | None = None
-
-
-class DirectAgentRequest(BaseModel):
-    """Call a registered Agent directly, without supervisor routing."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    type: str = Field(min_length=1)
-    thread_id: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatResponse(BaseModel):
@@ -417,6 +406,8 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
         request: ChatRequest,
         subject: str = Depends(authenticate),
     ) -> ChatResponse | ApprovalRequiredResponse:
+        if not request.message or not request.message.strip():
+            raise HTTPException(status_code=422, detail="message 不能为空")
         thread_id = request.thread_id or uuid4().hex
         turn_id = uuid4().hex
         internal_id = _scoped_thread_id(subject, thread_id)
@@ -610,16 +601,17 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
         async def send_direct_agent_request(
             agent: str,
             payload: dict[str, Any],
+            message: str | None,
             thread_id: str,
             internal_id: str,
             turn_id: str,
         ) -> None:
             metadata = chat_runtime.agent_metadata.get(agent, {})
-            if payload:
+            if message or payload:
                 instruction = (
-                    "前端直接发送了结构化请求，请根据数据完成当前 Agent 职责范围内的任务；"
+                    "前端直接发送了请求，请根据消息和数据完成当前 Agent 职责范围内的任务；"
                     "不要调用或转交给其他 Agent。请求数据："
-                    f"{json.dumps(payload, ensure_ascii=False)}"
+                    f"{json.dumps({'message': message or '', 'payload': payload}, ensure_ascii=False)}"
                 )
             else:
                 instruction = str(metadata.get("connection_instruction") or "").strip()
@@ -736,7 +728,7 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                                     turn_id,
                                 )
                     elif isinstance(payload, dict) and payload.get("type") in chat_runtime.direct_agents:
-                        request = DirectAgentRequest.model_validate(payload)
+                        request = ChatRequest.model_validate(payload)
                         session_id = request.thread_id or session_id
                         turn_id = uuid4().hex
                         internal_id = _scoped_thread_id(subject, session_id)
@@ -746,7 +738,7 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                             })
                             chat_runtime.begin_artifact_run(thread_id=internal_id)
                             await send_direct_agent_request(
-                                request.type, request.payload,
+                                request.type, request.payload, request.message,
                                 session_id, internal_id, turn_id,
                             )
                     elif isinstance(payload, dict) and payload.get("type") == "approval_decision":
