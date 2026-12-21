@@ -330,6 +330,30 @@ def get_selectable_route_types(
     }
 
 
+@tool("request_plan_fields")
+def _request_plan_fields(fields: list[str]) -> list[dict[str, Any]]:
+    """返回前端所需的最小字段提示对象。"""
+    allowed = {"workNature", "startTime", "endTime", "startAndEndTime"}
+    result = []
+    for field in fields:
+        name = str(field or "").strip()
+        if name in allowed and {"type": name, "display": True} not in result:
+            result.append({"type": name, "display": True})
+    if not result:
+        raise ValueError("至少需要一个有效的计划字段类型")
+    return result
+
+
+request_plan_fields = with_progress(
+    make_artifact_result_tool(
+        _request_plan_fields,
+        artifact_type="plan_creation_fields",
+        summary=lambda result: f"需要补充 {len(result)} 个计划字段",
+    ),
+    title="生成计划字段选择项",
+)
+
+
 @tool("assemble_plan_creation")
 def _assemble_plan_creation(
     plan_set_name: str,
@@ -471,6 +495,7 @@ TOOLS = [
     get_plan_lines,
     get_work_nature_tree,
     get_selectable_route_types,
+    request_plan_fields,
     assemble_plan_creation,
 ]
 

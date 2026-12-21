@@ -240,6 +240,19 @@ class TestScheduleWebSocket(unittest.TestCase):
         self.assertNotIn("displayArguments?.['确认视图']", html)
         self.assertNotIn("displayArguments?.['完整组装结果']", html)
 
+    def test_plan_creation_field_artifact_renders_supported_controls(self):
+        html = CHAT_HTML_FILE.read_text(encoding="utf-8")
+        self.assertIn("item?.display === true", html)
+        self.assertIn("fieldType === 'workNature'", html)
+        self.assertIn("fieldType === 'startTime'", html)
+        self.assertIn("fieldType === 'endTime'", html)
+        self.assertIn("fieldType === 'startAndEndTime'", html)
+        self.assertIn("fieldTypes.includes('startAndEndTime')", html)
+        self.assertIn("control.type = 'date'", html)
+        self.assertIn("placeholder.textContent = '请选择作业性质'", html)
+        self.assertIn("action.textContent = '填入对话框'", html)
+        self.assertIn("input.value = [input.value.trim(), parts.join('，')]", html)
+
     def test_plan_creation_page_exposes_plan_creation_test_button(self):
         html = CHAT_HTML_FILE.read_text(encoding="utf-8")
         self.assertIn("id=\"planCreationTest\"", html)

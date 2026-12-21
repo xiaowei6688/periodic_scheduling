@@ -41,6 +41,10 @@
     .activity-spinner { flex: none; width: 22px; height: 22px; border: 3px solid #a9d6b9; border-top-color: #16714b; border-radius: 50%; animation: spin .8s linear infinite; }
     .example-prompt { display: block; width: 100%; margin: 6px 0; padding: 9px 12px; text-align: left; color: #174d36; background: #f2f8f4; border: 1px solid #d6e6dc; border-radius: 6px; cursor: pointer; }
     .example-prompt:hover { background: #e8f3ec; }
+    .plan-field-card { padding: 12px; border: 1px solid #d6e6dc; border-radius: 6px; background: #f8fcf9; }
+    .plan-field-card label { display: block; margin: 8px 0 4px; color: #36443b; font-weight: 600; }
+    .plan-field-card select, .plan-field-card input { width: 100%; padding: 8px; border: 1px solid #cbd8d0; border-radius: 5px; background: #fff; }
+    .plan-field-actions { margin-top: 12px; }
     #activityText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .error { color: #ab3434; }
     .agent-message > .label { color: #36443b; font-weight: 600; }
@@ -275,6 +279,52 @@
       }
       card.append(title, list); messages.append(card); scrollDown();
     }
+    function renderPlanFields(data) {
+      if (!Array.isArray(data)) return;
+      const fieldTypes = [...new Set(data.filter((item) => item?.display === true)
+        .map((item) => item.type)
+        .filter((type) => ['workNature', 'startTime', 'endTime', 'startAndEndTime'].includes(type)))];
+      const fields = fieldTypes.includes('startAndEndTime')
+        ? fieldTypes.filter((type) => !['startTime', 'endTime'].includes(type))
+        : fieldTypes;
+      if (!fields.length) return;
+      const card = document.createElement('article'); card.className = 'message agent-message plan-field-card';
+      const title = document.createElement('div'); title.className = 'label'; title.textContent = '需要补充计划信息';
+      const form = document.createElement('div');
+      const controls = [];
+      const addDate = (name, labelText) => {
+        const label = document.createElement('label'); label.textContent = labelText;
+        const control = document.createElement('input'); control.type = 'date'; control.name = name;
+        label.append(control); form.append(label); controls.push(control);
+      };
+      for (const fieldType of fields) {
+        if (fieldType === 'workNature') {
+          const label = document.createElement('label'); label.textContent = '作业性质';
+          const control = document.createElement('select'); control.name = 'workNature';
+          const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '请选择作业性质';
+          control.append(placeholder); label.append(control); form.append(label); controls.push(control);
+        }
+        if (fieldType === 'startTime') addDate('startTime', '开始日期');
+        if (fieldType === 'endTime') addDate('endTime', '结束日期');
+        if (fieldType === 'startAndEndTime') {
+          addDate('startTime', '开始日期'); addDate('endTime', '结束日期');
+        }
+      }
+      const action = document.createElement('button'); action.type = 'button'; action.className = 'approve plan-field-actions'; action.textContent = '填入对话框';
+      action.onclick = () => {
+        const values = Object.fromEntries(controls.map((control) => [control.name, control.value]));
+        const parts = [];
+        if (values.workNature) parts.push(`作业性质为${values.workNature}`);
+        if (values.startTime && values.endTime) parts.push(`起止日期为${values.startTime}至${values.endTime}`);
+        else {
+          if (values.startTime) parts.push(`开始日期为${values.startTime}`);
+          if (values.endTime) parts.push(`结束日期为${values.endTime}`);
+        }
+        if (!parts.length) return;
+        input.value = [input.value.trim(), parts.join('，')].filter(Boolean).join('，'); input.focus();
+      };
+      form.append(action); card.append(title, form); messages.append(card); scrollDown();
+    }
     function showApproval(event) {
       const approvalTitle = event.display_title || `需要人工审批：${event.tool_name || '工具调用'}`;
       const owner = event.agent_display_name || event.agent || '';
@@ -444,6 +494,8 @@
         if (event.type === 'done') {
           const exampleArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_examples');
           renderExamples(exampleArtifact?.data?.examples); finish();
+          const fieldArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_fields');
+          renderPlanFields(fieldArtifact?.data);
         }
         if (event.type === 'error') { showError(event.message); finish(); }
       };

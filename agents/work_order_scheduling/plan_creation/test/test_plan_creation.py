@@ -14,6 +14,8 @@ from agents.work_order_scheduling.plan_creation.tools import (
     get_plan_lines,
     get_plan_ownership_units,
     get_plan_voltage_levels,
+    request_plan_fields,
+    _request_plan_fields,
     get_route_type_tree,
     get_selectable_route_types,
     _work_nature_remark,
@@ -575,6 +577,7 @@ class TestPlanLookupTools(unittest.TestCase):
                 "get_plan_lines",
                 "get_work_nature_tree",
                 "get_selectable_route_types",
+                "request_plan_fields",
                 "assemble_plan_creation",
             ],
         )
@@ -588,6 +591,13 @@ class TestPlanLookupTools(unittest.TestCase):
         self.assertEqual(titles["get_plan_voltage_levels"], "查询电压等级")
         self.assertEqual(titles["get_plan_lines"], "查询线路")
         self.assertEqual(titles["get_selectable_route_types"], "查询可选航线类型")
+
+    def test_plan_field_request_normalizes_select_and_date_fields(self):
+        result = _request_plan_fields.invoke({"fields": ["workNature", "startAndEndTime"]})
+        self.assertEqual(result, [
+            {"type": "workNature", "display": True},
+            {"type": "startAndEndTime", "display": True},
+        ])
 
 
 if __name__ == "__main__":

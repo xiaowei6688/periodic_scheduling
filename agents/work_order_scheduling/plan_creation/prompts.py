@@ -49,7 +49,10 @@ SYSTEM_PROMPT = """\
    对“今天、本月最后一天、下个月月初、三周后的周五、明年季度末”等相对或日历表达，
    必须先将语义拆成偏移量、边界、星期规则并调用 calculate_plan_calendar_date，禁止模型心算。
    将工具返回的 date 传入 pre_start_date/pre_end_date。含节假日或工作日时没有业务日历依据，必须追问。
-8. 缺少专业、二级作业性质或起止日期时先追问。仅当用户明确要求固定执行却没给具体日子时，
+8. 缺少专业时先追问。缺少二级作业性质或起止日期时，调用 request_plan_fields 返回最小字段提示对象：
+   作业性质使用 workNature；只缺开始时间使用 startTime；只缺结束时间使用 endTime；两者都缺使用
+   startAndEndTime。返回对象只允许包含 type 和 display=true，不要自行扩展结构。
+   仅当用户明确要求固定执行却没给具体日子时，
    才追问周几或几号；只说“每周”或“每月”不属于固定执行。
 9. 调用 assemble_plan_creation 时，professional 传中文专业；area_code、project_id、
    work_nature_sub 和 track_type 传接口返回的真实编码。workNature 由工具读取叶子 remark 生成；
