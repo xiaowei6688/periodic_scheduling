@@ -71,6 +71,8 @@ class AgentRuntime:
         self,
         graph: CompiledStateGraph[AgentState, None, AgentState, AgentState],
         *,
+        direct_agents: dict[str, Any] | None = None,
+        agent_metadata: dict[str, dict[str, Any]] | None = None,
         settings: Settings | None = None,
         approval_store: ApprovalStore | None = None,
         sandbox_backends: dict[str, SandboxBackend] | None = None,
@@ -83,6 +85,8 @@ class AgentRuntime:
         conversation_store: ConversationStore | None = None,
     ) -> None:
         self.graph = graph
+        self.direct_agents = dict(direct_agents or {})
+        self.agent_metadata = dict(agent_metadata or {})
         self.settings = settings or Settings()
         if approval_store is not None:
             self.approval_store = approval_store
@@ -569,6 +573,27 @@ class AgentRuntime:
         async for chunk in self.graph.astream(
             {"messages": [HumanMessage(content=text)]},
             config=self._run_config(thread_id),
+            stream_mode="messages",
+        ):
+            yield cast(tuple[BaseMessage, dict[str, Any]], chunk)
+
+    async def astream_direct_agent(
+        self,
+        agent_name: str,
+        text: str,
+        *,
+        thread_id: str = "default",
+    ) -> AsyncGenerator[tuple[BaseMessage, dict[str, Any]], None]:
+        """Stream a single expert directly, bypassing the supervisor graph."""
+        agent = self.direct_agents.get(agent_name)
+        if agent is None:
+            raise ValueError(f"Agent「{agent_name}」不支持直接调用")
+        config = self._config(thread_id)
+        config["recursion_limit"] = self.settings.recursion_limit
+        config["callbacks"] = list(self.observability.callbacks)
+        async for chunk in agent.astream(
+            {"messages": [HumanMessage(content=text)]},
+            config=config,
             stream_mode="messages",
         ):
             yield cast(tuple[BaseMessage, dict[str, Any]], chunk)

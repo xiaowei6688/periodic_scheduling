@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import hashlib
+import json
 import secrets
 import sys
 from collections.abc import AsyncGenerator
@@ -83,6 +84,16 @@ class WorkOrderScheduleRequest(BaseModel):
     enforce_quota: bool = True
     skip_weekdays: list[int] | None = None
     holidays: list[str] | None = None
+
+
+class DirectAgentRequest(BaseModel):
+    """Call a registered Agent directly, without supervisor routing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(min_length=1)
+    thread_id: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class ChatResponse(BaseModel):
@@ -596,6 +607,68 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                 "artifacts": getattr(chat_runtime, "take_artifacts", lambda **_: [])(thread_id=internal_id),
             })
 
+        async def send_direct_agent_request(
+            agent: str,
+            payload: dict[str, Any],
+            thread_id: str,
+            internal_id: str,
+            turn_id: str,
+        ) -> None:
+            metadata = chat_runtime.agent_metadata.get(agent, {})
+            if payload:
+                instruction = (
+                    "前端直接发送了结构化请求，请根据数据完成当前 Agent 职责范围内的任务；"
+                    "不要调用或转交给其他 Agent。请求数据："
+                    f"{json.dumps(payload, ensure_ascii=False)}"
+                )
+            else:
+                instruction = str(metadata.get("connection_instruction") or "").strip()
+            if not instruction:
+                instruction = (
+                    "前端已直接连接到你。请根据当前 Agent 的职责欢迎用户并等待其提出任务；"
+                    "不要调用工具或替其他 Agent 完成工作。"
+                )
+            connection_data = metadata.get("connection_data")
+            if not payload and isinstance(connection_data, dict) and connection_data:
+                chat_runtime.artifact_store.put(
+                    internal_id,
+                    "plan_creation_examples",
+                    connection_data,
+                    run_id=chat_runtime.artifact_store.active_run(internal_id),
+                    producer=agent,
+                )
+            message_text: dict[str, str] = {}
+            async for message, _metadata in chat_runtime.astream_direct_agent(
+                agent, instruction, thread_id=internal_id,
+            ):
+                text = visible_text(message)
+                if not text:
+                    continue
+                message_id = message.id or f"{turn_id}-plan-creation-welcome"
+                message_text[message_id] = message_text.get(message_id, "") + text
+                await chat_runtime.arecord_conversation_message(StoredConversationMessage(
+                    thread_id=internal_id,
+                    turn_id=turn_id,
+                    message_id=message_id,
+                    role="assistant",
+                    content=message_text[message_id],
+                    agent=agent,
+                    agent_display_name=chat_runtime.agent_display_names.get(agent) or agent,
+                    created_at=datetime.now(timezone.utc),
+                ))
+                await websocket.send_json({
+                    "type": "delta", "thread_id": thread_id,
+                    "turn_id": turn_id, "message_id": message_id,
+                    "agent": agent,
+                    "agent_display_name": chat_runtime.agent_display_names.get(agent) or agent,
+                    "text": text,
+                })
+            await websocket.send_json({
+                "type": "done", "thread_id": thread_id, "turn_id": turn_id,
+                "answer": next(reversed(message_text.values()), ""),
+                "artifacts": chat_runtime.take_artifacts(thread_id=internal_id),
+            })
+
         await websocket.accept()
         session_id = uuid4().hex
         turn_id = ""
@@ -662,6 +735,20 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                                     internal_id,
                                     turn_id,
                                 )
+                    elif isinstance(payload, dict) and payload.get("type") in chat_runtime.direct_agents:
+                        request = DirectAgentRequest.model_validate(payload)
+                        session_id = request.thread_id or session_id
+                        turn_id = uuid4().hex
+                        internal_id = _scoped_thread_id(subject, session_id)
+                        async with chat_runtime.thread_lock(internal_id):
+                            await websocket.send_json({
+                                "type": "start", "thread_id": session_id, "turn_id": turn_id,
+                            })
+                            chat_runtime.begin_artifact_run(thread_id=internal_id)
+                            await send_direct_agent_request(
+                                request.type, request.payload,
+                                session_id, internal_id, turn_id,
+                            )
                     elif isinstance(payload, dict) and payload.get("type") == "approval_decision":
                         decision_message = ApprovalDecisionMessage.model_validate(payload)
                         session_id = decision_message.thread_id

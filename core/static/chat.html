@@ -39,6 +39,8 @@
     #activity { flex: none; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 10px 24px; border-top: 1px solid #b7d9c6; background: #eaf5ee; color: #1c684a; font-size: 14px; font-weight: 600; }
     #activity[hidden] { display: none; }
     .activity-spinner { flex: none; width: 22px; height: 22px; border: 3px solid #a9d6b9; border-top-color: #16714b; border-radius: 50%; animation: spin .8s linear infinite; }
+    .example-prompt { display: block; width: 100%; margin: 6px 0; padding: 9px 12px; text-align: left; color: #174d36; background: #f2f8f4; border: 1px solid #d6e6dc; border-radius: 6px; cursor: pointer; }
+    .example-prompt:hover { background: #e8f3ec; }
     #activityText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .error { color: #ab3434; }
     .agent-message > .label { color: #36443b; font-weight: 600; }
@@ -108,7 +110,7 @@
 </head>
 <body>
   <main>
-    <header><h1>Axis</h1><span id="status" role="status">连接中</span><button id="debugOpen" type="button">排班调试</button><button id="new" type="button">新对话</button><button id="conversationHistory" type="button">对话历史</button><button id="history" type="button">审批历史</button></header>
+    <header><h1>Axis</h1><span id="status" role="status">连接中</span><button id="debugOpen" type="button">排班调试</button><button id="planCreationTest" type="button">测试计划集助手</button><button id="new" type="button">新对话</button><button id="conversationHistory" type="button">对话历史</button><button id="history" type="button">审批历史</button></header>
     <section id="steps" aria-label="执行进度"></section>
     <section id="messages" aria-label="对话记录"></section>
     <div id="activity" role="status" aria-live="polite" hidden><span class="activity-spinner" aria-hidden="true"></span><span id="activityText">正在处理</span></div>
@@ -149,6 +151,7 @@
     const activityText = document.querySelector('#activityText');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     const initialParams = new URLSearchParams(location.search);
+    const directAgent = 'plan_creation';
     let apiToken = initialParams.get('access_token') || sessionStorage.getItem('axis_api_token') || '';
     if (initialParams.has('access_token')) {
       sessionStorage.setItem('axis_api_token', apiToken);
@@ -160,6 +163,7 @@
     const agentGroups = new Map();
     const stepMap = new Map();
     const debugDialog = document.querySelector('#debugDialog');
+    const planCreationTest = document.querySelector('#planCreationTest');
     const debugPayload = document.querySelector('#debugPayload');
     const debugError = document.querySelector('#debugError');
     const debugRun = document.querySelector('#debugRun');
@@ -256,6 +260,21 @@
     }
     function finish() { hideActivity(); finished = true; if (!timer) animate(); }
     function showError(text) { addMessage('提示', 'error').body.textContent = text; scrollDown(); }
+    function renderExamples(examples) {
+      if (!Array.isArray(examples) || examples.length === 0) return;
+      const card = document.createElement('article'); card.className = 'message agent-message';
+      const title = document.createElement('div'); title.className = 'label'; title.textContent = '你可以这样说';
+      const list = document.createElement('div'); list.className = 'body';
+      for (const item of examples) {
+        const question = typeof item === 'string' ? item : item?.question;
+        if (typeof question !== 'string' || !question) continue;
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'example-prompt';
+        button.textContent = question;
+        button.onclick = () => { input.value = question; input.focus(); };
+        list.append(button);
+      }
+      card.append(title, list); messages.append(card); scrollDown();
+    }
     function showApproval(event) {
       const approvalTitle = event.display_title || `需要人工审批：${event.tool_name || '工具调用'}`;
       const owner = event.agent_display_name || event.agent || '';
@@ -422,7 +441,10 @@
           if (!timer) timer = setInterval(animate, 20);
         }
         if (event.type === 'approval_required') { hideActivity(); status.textContent = '等待审批'; status.dataset.busy = 'false'; showApproval(event); }
-        if (event.type === 'done') finish();
+        if (event.type === 'done') {
+          const exampleArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_examples');
+          renderExamples(exampleArtifact?.data?.examples); finish();
+        }
         if (event.type === 'error') { showError(event.message); finish(); }
       };
       socket.onclose = () => {
@@ -442,6 +464,13 @@
       socket.send(JSON.stringify({message: text, thread_id: threadId}));
     };
     document.querySelector('#debugOpen').onclick = () => { debugError.textContent = ''; debugDialog.showModal(); };
+    planCreationTest.onclick = () => {
+      if (busy || socket?.readyState !== WebSocket.OPEN) return;
+      outputs.clear(); agentGroups.clear(); clearSteps(); finished = false; setBusy(true);
+      showActivity('正在连接计划集助手'); scrollDown();
+      timer = setInterval(animate, 20);
+      socket.send(JSON.stringify({type: directAgent, thread_id: threadId, payload: {}}));
+    };
     document.querySelector('#debugClose').onclick = () => debugDialog.close();
     document.querySelector('#debugFile').onchange = async (event) => {
       const file = event.target.files?.[0];
@@ -486,7 +515,10 @@
     input.onkeydown = (event) => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); document.querySelector('#form').requestSubmit(); }
     };
-    newChat.onclick = () => { threadId = crypto.randomUUID(); messages.replaceChildren(); outputs.clear(); agentGroups.clear(); clearSteps(); input.focus(); };
+    newChat.onclick = () => {
+      threadId = crypto.randomUUID(); messages.replaceChildren(); outputs.clear(); agentGroups.clear(); clearSteps(); input.focus();
+      // 新对话保持统一调度，不自动调用任何专家 Agent。
+    };
     const conversationHistoryBtn = document.querySelector('#conversationHistory');
     const conversationHistoryDialog = document.querySelector('#conversationHistoryDialog');
     const conversationHistoryClose = document.querySelector('#conversationHistoryClose');

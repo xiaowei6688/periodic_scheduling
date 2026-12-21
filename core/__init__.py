@@ -149,6 +149,8 @@ def build_runtime(
     graph = builder.build(checkpointer=checkpointer)
     return AgentRuntime(
         graph,
+        direct_agents=builder.direct_agents,
+        agent_metadata={spec.name: spec.metadata for spec in spec_list},
         settings=settings,
         approval_store=approval_store,
         sandbox_backends=builder.sandbox_backends,
@@ -199,6 +201,8 @@ async def abuild_runtime(
     graph = await builder.abuild(checkpointer=checkpointer)
     return AgentRuntime(
         graph,
+        direct_agents=builder.direct_agents,
+        agent_metadata={spec.name: spec.metadata for spec in spec_list},
         settings=settings,
         approval_store=approval_store,
         sandbox_backends=builder.sandbox_backends,

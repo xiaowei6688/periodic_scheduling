@@ -564,7 +564,7 @@ class TestPlanLookupTools(unittest.TestCase):
     def test_agent_is_discoverable(self):
         registry = AgentRegistry().discover_package("agents")
         spec = registry.get("plan_creation")
-        self.assertEqual(spec.display_name, "计划创建")
+        self.assertEqual(spec.display_name, "计划集助手")
         self.assertEqual(
             [item.name for item in spec.tools],
             [

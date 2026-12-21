@@ -243,6 +243,7 @@ class GraphBuilder:
         self.model = model
         self._validate_specs()
         self.sandbox_backends: dict[str, SandboxBackend] = {}
+        self.direct_agents: dict[str, Any] = {}
         configured_supervisor_prompt = supervisor_prompt or self.settings.supervisor_prompt
         self.supervisor_prompt = configured_supervisor_prompt or (
             DEFAULT_HIERARCHICAL_SUPERVISOR_PROMPT
@@ -1004,6 +1005,7 @@ class GraphBuilder:
             )
             for s in self.specs
         }
+        self.direct_agents = agents
         routers = {
             self._router_nodes[router.name]: create_agent(
                 self.model,

@@ -29,6 +29,12 @@ APPROVAL_DATA_FILE = (
     ROOT_DIR
     / "mock_data" / "approval_scenarios" / "reworked_full.json"
 )
+PLAN_CREATION_WELCOME = "你好，我是周期计划创建助手。可以先像下面这样直接对我说巡检需求，我来帮你直接创建巡检计划"
+PLAN_CREATION_EXAMPLES = [
+    {"question": "下个月黄新线通道巡检，每周巡检一次。"},
+    {"question": "12月5日至12月10日，对黄新线1至12号杆塔开展本体巡检，每天1次，08:30至17:30。"},
+    {"question": "黄新线通道巡检下个月黄新线巡检，每周巡检一次。"},
+]
 
 
 class _Runtime:
@@ -38,6 +44,12 @@ class _Runtime:
         self.workflow_state_store = MemoryWorkflowStateStore()
         self.agent_display_names = {"split_and_schedule": "工单拆分与排班"}
         self.graph_messages = []
+        self.direct_agent_requests = []
+        self.direct_agents = {"plan_creation": object()}
+        self.agent_metadata = {"plan_creation": {
+            "connection_instruction": "只欢迎，不调用工具",
+            "connection_data": {"examples": PLAN_CREATION_EXAMPLES},
+        }}
 
     @asynccontextmanager
     async def thread_lock(self, thread_id):
@@ -99,11 +111,79 @@ class _Runtime:
         )
         yield AIMessage(content=summary, name="split_and_schedule"), {}
 
+    async def astream_direct_agent(self, agent_name, message, *, thread_id):
+        self.direct_agent_requests.append((agent_name, message, thread_id))
+        yield AIMessage(content=PLAN_CREATION_WELCOME, name=agent_name), {
+            "langgraph_node": agent_name,
+        }
+
     async def aclose(self):
         pass
 
 
 class TestScheduleWebSocket(unittest.TestCase):
+    def test_plan_creation_welcome_calls_agent_directly_and_returns_examples_in_data(self):
+        runtime = _Runtime()
+        with TestClient(create_app(runtime)) as client:
+            with client.websocket_connect("/v1/chat/ws") as ws:
+                ws.send_json({
+                    "type": "plan_creation",
+                    "thread_id": "plan-welcome-1",
+                    "payload": {},
+                })
+                events = []
+                while True:
+                    event = ws.receive_json()
+                    events.append(event)
+                    if event["type"] in {"done", "error"}:
+                        break
+
+        self.assertEqual(events[0]["type"], "start")
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["answer"], PLAN_CREATION_WELCOME)
+        self.assertNotIn("data", events[-1])
+        self.assertEqual(events[-1]["artifacts"][0]["type"], "plan_creation_examples")
+        self.assertEqual(events[-1]["artifacts"][0]["data"], {"examples": PLAN_CREATION_EXAMPLES})
+        self.assertEqual(len(runtime.direct_agent_requests), 1)
+        self.assertEqual(runtime.direct_agent_requests[0][0], "plan_creation")
+        self.assertIn("只欢迎", runtime.direct_agent_requests[0][1])
+        self.assertEqual(runtime.graph_messages, [])
+
+    def test_plan_creation_welcome_request_rejects_unknown_fields(self):
+        runtime = _Runtime()
+        with TestClient(create_app(runtime)) as client:
+            with client.websocket_connect("/v1/chat/ws") as ws:
+                ws.send_json({
+                    "type": "plan_creation",
+                    "thread_id": "plan-welcome-2",
+                    "agent": "supervisor",
+                })
+                event = ws.receive_json()
+        self.assertEqual(event["type"], "error")
+        self.assertEqual(runtime.direct_agent_requests, [])
+
+    def test_direct_agent_payload_stays_on_selected_agent(self):
+        runtime = _Runtime()
+        with TestClient(create_app(runtime)) as client:
+            with client.websocket_connect("/v1/chat/ws") as ws:
+                ws.send_json({
+                    "type": "plan_creation",
+                    "thread_id": "plan-direct-1",
+                    "payload": {"message": "创建计划，配电，通道巡检"},
+                })
+                events = []
+                while True:
+                    event = ws.receive_json()
+                    events.append(event)
+                    if event["type"] in {"done", "error"}:
+                        break
+
+        self.assertEqual(events[-1]["type"], "done")
+        self.assertEqual(events[-1]["data"], {})
+        self.assertEqual(runtime.direct_agent_requests[0][0], "plan_creation")
+        self.assertIn("创建计划，配电，通道巡检", runtime.direct_agent_requests[0][1])
+        self.assertEqual(runtime.graph_messages, [])
+
     def test_schedule_message_may_be_omitted_or_null(self):
         payload = json.loads(DATA_FILE.read_text(encoding="utf-8"))
         for message_value in ("omitted", None, ""):
@@ -141,6 +221,16 @@ class TestScheduleWebSocket(unittest.TestCase):
         self.assertIn("decide(spec.action, spec.comment || '')", html)
         self.assertNotIn("displayArguments?.['确认视图']", html)
         self.assertNotIn("displayArguments?.['完整组装结果']", html)
+
+    def test_plan_creation_page_exposes_plan_creation_test_button(self):
+        html = CHAT_HTML_FILE.read_text(encoding="utf-8")
+        self.assertIn("id=\"planCreationTest\"", html)
+        self.assertIn("type: directAgent, thread_id: threadId, payload: {}", html)
+        self.assertIn("planCreationTest.onclick", html)
+        self.assertIn("socket.onopen = () => { status.textContent = '已连接'; setBusy(busy); };", html)
+        self.assertIn("socket.send(JSON.stringify({message: text, thread_id: threadId}))", html)
+        self.assertIn("renderExamples(exampleArtifact?.data?.examples)", html)
+        self.assertIn("item?.question", html)
 
     def test_page_debug_payload_can_embed_mock_existing_rows(self):
         runtime = _Runtime()
