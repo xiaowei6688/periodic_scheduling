@@ -19,6 +19,7 @@ from agents.work_order_scheduling.plan_creation.tools import (
     get_route_type_tree,
     get_selectable_route_types,
     _work_nature_remark,
+    _TREE_LINE_CACHE,
 )
 
 
@@ -49,6 +50,55 @@ LINE_RESPONSE = [{
     "lineName": "b测试输电线路0709",
     "lineGuid": "4379ac443c28425898e0b73b95fabcf7",
 }]
+TREE_RESPONSE = [{
+    "guid": "100112102106",
+    "parentGuid": "100",
+    "nextNodeNum": "1",
+    "children": [{
+        "guid": "100112102106_AC35kV",
+        "parentGuid": "100112102106",
+        "nextNodeNum": "1",
+        "name": "交流35kV",
+        "cuGuid": "AC35kV",
+        "nodeType": "level",
+        "children": [{
+            "guid": "tree-line-1",
+            "parentGuid": "100112102106_AC35kV",
+            "nextNodeNum": "0",
+            "name": "测试线路",
+            "cuGuid": "100112102106_AC35kV_tree-line-1",
+            "nodeType": "line",
+        }],
+    }],
+}, {
+    "guid": "empty-dept",
+    "nextNodeNum": "0",
+    "name": "无线路单位",
+    "children": [],
+}]
+
+
+def tree_response_for(lines, voltage_level="AC110kV", parent_guid="100112102106"):
+    return [{
+        "guid": parent_guid,
+        "nextNodeNum": "1",
+        "children": [{
+            "guid": f"{parent_guid}_{voltage_level}",
+            "parentGuid": parent_guid,
+            "nextNodeNum": str(len(lines)),
+            "name": voltage_level,
+            "cuGuid": voltage_level,
+            "nodeType": "level",
+            "children": [
+                {
+                    "guid": item["lineGuid"],
+                    "name": item["lineName"],
+                    "nodeType": "line",
+                }
+                for item in lines
+            ],
+        }],
+    }]
 
 
 class TestPlanAssembly(unittest.TestCase):
@@ -287,15 +337,77 @@ class TestPlanAssembly(unittest.TestCase):
             "jobObject": "b测试输电线路0709",
         }])
         self.assertEqual(delivered[0][0].producer, "plan_creation")
+        get_client.return_value.post.assert_any_call(
+            "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
+            {
+                "lineGuidList": ["4379ac443c28425898e0b73b95fabcf7"],
+                "towerTagList": [],
+                "professionalCategory": "dms",
+                "lineName": "",
+                "towerName": "",
+            },
+        )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_sms_uses_tree_line_when_object_response_omits_it(self, get_client):
+        _TREE_LINE_CACHE[("sms", "AC35kV", "100112102106")] = [{
+            "lineGuid": "tree-line-1",
+            "lineName": "测试变电线路",
+            "voltageLevel": "AC35kV",
+        }]
+        get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
+        get_client.return_value.post.return_value = {
+            "code": 200, "data": {"records": []},
+        }
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("sms-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+
+        tool.invoke({
+            **BASE_INPUT,
+            "professional": "变电",
+            "inspection_frequency": "天",
+            "voltage_level": "AC35kV",
+            "voltage_parent_guid": "100112102106",
+            "line_guids": ["tree-line-1"],
+        }, config={"configurable": {
+            "thread_id": "sms-thread", "artifact_run_id": run_id,
+        }})
+
+        delivered = materialize_artifact_delivery(store, "sms-thread", run_id)
+        self.assertEqual(delivered[0][1]["lineList"], [{
+            "jobObjectGuid": "tree-line-1",
+            "voltageLevel": "AC35kV",
+            "jobObject": "测试变电线路",
+        }])
+        get_client.return_value.post.assert_called_once_with(
+            "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
+            {
+                "lineGuidList": ["tree-line-1"],
+                "towerTagList": [],
+                "professionalCategory": "sms",
+                "lineName": "",
+                "towerName": "",
+            },
+        )
+
+    def test_line_object_parser_supports_nested_records(self):
+        from agents.work_order_scheduling.plan_creation.tools import _line_objects
+
+        self.assertEqual(_line_objects({"records": [{
+            "objectGuid": "line-1", "objectName": "线路一",
+        }]}), [{"lineGuid": "line-1", "lineName": "线路一"}])
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_artifact_tool_rejects_unknown_line_guid(self, get_client):
         get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
-        get_client.return_value.post.return_value = {"code": 200, "data": LINE_RESPONSE}
+        get_client.return_value.post.return_value = {
+            "code": 200, "data": tree_response_for(LINE_RESPONSE),
+        }
         store = MemoryArtifactStore()
         run_id = store.begin_run("test-thread")
         tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
-        with self.assertRaisesRegex(ValueError, "所选线路不属于当前电压分组"):
+        with self.assertRaisesRegex(ValueError, "线路对象接口未返回所选线路"):
             tool.invoke(
                 {
                     **BASE_INPUT,
@@ -377,6 +489,9 @@ class TestPlanAssembly(unittest.TestCase):
 
 
 class TestPlanLookupTools(unittest.TestCase):
+    def setUp(self):
+        _TREE_LINE_CACHE.clear()
+
     def test_work_nature_comes_from_leaf_remark(self):
         self.assertEqual(_work_nature_remark(WORK_NATURE_TREE, "d-example"), "2")
 
@@ -409,6 +524,42 @@ class TestPlanLookupTools(unittest.TestCase):
             "/api/data-server/imageLib/getTmsVoltageLevel",
             {"deptCode": "dept-1", "professionalCategory": "tms", "towerTag": ""},
         )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_dms_and_sms_voltage_trees_cache_lines(self, get_client):
+        get_client.return_value.post.return_value = {"code": 200, "data": TREE_RESPONSE}
+        cases = [
+            ("输电", "/api/data-server/imageLib/getDmsTree", {
+                "deptCode": "", "professionalCategory": "dms", "towerTag": "",
+            }),
+            ("变电", "/api/data-server/imageLib/getSmsTree", {
+                "deptCode": "", "professionalCategory": "sms", "towerTag": "", "filter": 0,
+            }),
+        ]
+        for professional, endpoint, payload in cases:
+            with self.subTest(professional=professional):
+                _TREE_LINE_CACHE.clear()
+                get_client.return_value.post.reset_mock()
+                levels = get_plan_voltage_levels.invoke({"professional": professional})
+                self.assertEqual(levels, [{
+                    "name": "交流35kV",
+                    "voltageLevel": "AC35kV",
+                    "parentGuid": "100112102106",
+                }])
+                get_client.return_value.post.assert_called_once_with(endpoint, payload)
+
+                get_client.return_value.post.reset_mock()
+                lines = get_plan_lines.invoke({
+                    "professional": professional,
+                    "voltage_level": "AC35kV",
+                    "parent_guid": "100112102106",
+                })
+                self.assertEqual(lines["lines"], [{
+                    "lineGuid": "tree-line-1",
+                    "lineName": "测试线路",
+                    "voltageLevel": "AC35kV",
+                }])
+                get_client.return_value.post.assert_not_called()
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_line_lookup_normalizes_real_response(self, get_client):
