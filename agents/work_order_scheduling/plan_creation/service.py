@@ -22,6 +22,9 @@ _TIME_PERIOD_PATTERN = re.compile(
     r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?-"
     r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$"
 )
+_CHINESE_DATE_PATTERN = re.compile(
+    r"^(?:(?P<year>\d{4})年)?(?P<month>\d{1,2})月(?P<day>\d{1,2})日$"
+)
 
 
 def professional_code(value: str) -> str:
@@ -116,7 +119,7 @@ def calculate_plan_date(
     }
 
 
-def _date_time(value: str, *, end: bool) -> str:
+def _date_time(value: str, *, end: bool, default_year: int | None = None) -> str:
     text = _required_text(value, "巡检日期")
     relative_dates = {
         "今天": _business_today,
@@ -125,19 +128,54 @@ def _date_time(value: str, *, end: bool) -> str:
     }
     if text in relative_dates:
         parsed = datetime.combine(relative_dates[text](), datetime.min.time())
+        date_only = True
     else:
-        normalized = text.replace(".", "-").replace("/", "-")
-        try:
-            parsed = datetime.fromisoformat(normalized)
-        except ValueError as exc:
-            raise ValueError(
-                "巡检日期必须是今天、明天、YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS"
-            ) from exc
-    if text in relative_dates or ("T" not in text and " " not in text):
+        chinese_date = _CHINESE_DATE_PATTERN.fullmatch(text)
+        if chinese_date:
+            try:
+                parsed = datetime(
+                    int(chinese_date.group("year") or default_year or _business_today().year),
+                    int(chinese_date.group("month")),
+                    int(chinese_date.group("day")),
+                )
+            except ValueError as exc:
+                raise ValueError("巡检日期不是有效的公历日期") from exc
+            date_only = True
+        else:
+            normalized = text.replace(".", "-").replace("/", "-")
+            try:
+                parsed = datetime.fromisoformat(normalized)
+            except ValueError as exc:
+                raise ValueError(
+                    "巡检日期必须是今天、明天、M月D日、YYYY年M月D日、"
+                    "YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS"
+                ) from exc
+            date_only = "T" not in text and " " not in text
+    if date_only:
         parsed = parsed.replace(hour=23, minute=59, second=59) if end else parsed.replace(
             hour=0, minute=0, second=0
         )
     return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _date_range(start_value: str, end_value: str) -> tuple[str, str]:
+    start = _date_time(start_value, end=False)
+    start_date = datetime.strptime(start, "%Y-%m-%d %H:%M:%S")
+    end_text = _required_text(end_value, "巡检日期")
+    chinese_end = _CHINESE_DATE_PATTERN.fullmatch(end_text)
+    end = _date_time(
+        end_text,
+        end=True,
+        default_year=start_date.year if chinese_end and not chinese_end.group("year") else None,
+    )
+    end_date = datetime.strptime(end, "%Y-%m-%d %H:%M:%S")
+    if chinese_end and not chinese_end.group("year") and end_date < start_date:
+        try:
+            end_date = end_date.replace(year=end_date.year + 1)
+        except ValueError as exc:
+            raise ValueError("巡检日期不是有效的公历日期") from exc
+        end = end_date.strftime("%Y-%m-%d %H:%M:%S")
+    return start, end
 
 
 def _positive_int(value: Any, name: str) -> int:
@@ -254,7 +292,7 @@ def assemble_plan(
     pre_start_date: str,
     pre_end_date: str,
     inspection_frequency: str,
-    area_code: str = "",
+    set_area_code: str = "",
     project_id: str = "",
     inspection_method: str = "1",
     track_type: str = "",
@@ -274,8 +312,7 @@ def assemble_plan(
 ) -> dict[str, Any]:
     frequency = _inspection_frequency(inspection_frequency)
 
-    start = _date_time(pre_start_date, end=False)
-    end = _date_time(pre_end_date, end=True)
+    start, end = _date_range(pre_start_date, pre_end_date)
     if start > end:
         raise ValueError("巡检结束日期不能早于开始日期")
     picture_code = _picture_type_code(picture_type)
@@ -290,7 +327,7 @@ def assemble_plan(
 
     result: dict[str, Any] = {
         "planSetName": _required_text(plan_set_name, "计划集名称"),
-        "areaCode": str(area_code or "").strip(),
+        "setAreaCode": str(set_area_code or "").strip(),
         "projectId": str(project_id or "").strip(),
         "speciality": professional_code(professional),
         "workNature": _required_text(work_nature, "一级作业性质"),

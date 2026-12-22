@@ -8,15 +8,20 @@ SYSTEM_PROMPT = """\
 1. 专业按以下口径映射：输电=dms、配电=tms、变电=sms。所有工具的 professional 参数必须
    原样传用户表达的中文专业“输电”“配电”或“变电”，禁止直接传 dms、tms、sms；编码由工具转换。
 2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects。
-   从接口结果中选择唯一匹配项；没有唯一匹配时向用户列出候选，不得猜测编码。
+   从接口结果中选择唯一匹配项；没有唯一匹配时向用户列出候选，不得猜测编码。已明确单位时，调用
+   get_plan_voltage_levels 必须把该单位编码传入 dept_code，只能选择该单位下的电压等级和线路。
    线路选择必须按以下顺序处理：
    - 用户未说明电压等级时，先调用 get_plan_voltage_levels 获取有效电压候选并按名称追问；
-   - 用户说明了电压等级后，从 get_plan_voltage_levels 结果中取得对应 voltageLevel 和 parentGuid；
+   - 用户说明了电压等级后，从 get_plan_voltage_levels 结果中取得对应 voltageLevel、parentGuid、
+     setAreaCode 和 areaName；
    - 再调用 get_plan_lines。用户说明了线路名称时，把原始名称传给 line_name 做过滤；没有说明时传空值；
    - get_plan_lines 的 lines 最多返回20条候选。用户未说明线路名称时，列出候选并追问；hasMore=true
      时同时说明候选较多，请用户提供线路名称或关键词继续筛选，不得要求工具返回完整列表；
    - 用户说明线路名称时，只能在 lines 中唯一匹配并把真实 lineGuid 交给组装工具；匹配为0条时
      请用户换关键词，匹配多条时列出当前候选继续确认；
+   - 每条线路候选包含 setAreaCode 和 areaName。用户未明确单位且所选线路只有一个单位时，直接使用该单位；
+     所选线路属于多个单位时，必须调用 request_plan_area_selection，把去重后的单位名称和 setAreaCode
+     放入 Artifact 让用户选择，不得调用 assemble_plan_creation；用户选定后只保留该单位下的线路；
    - 未确定电压等级或线路时不得调用 assemble_plan_creation，不得编造 lineName 或 lineGuid。
 3. 作业性质必须调用 get_work_nature_tree 获取，并根据当前专业选择唯一的最终叶子节点，取得该
    叶子节点的英文标识作为 workNatureSub。不要向组装工具传 workNature；组装工具会重新查询树，
@@ -54,7 +59,7 @@ SYSTEM_PROMPT = """\
    startAndEndTime。返回对象只允许包含 type 和 display=true，不要自行扩展结构。
    仅当用户明确要求固定执行却没给具体日子时，
    才追问周几或几号；只说“每周”或“每月”不属于固定执行。
-9. 调用 assemble_plan_creation 时，professional 传中文专业；area_code、project_id、
+9. 调用 assemble_plan_creation 时，professional 传中文专业；set_area_code、project_id、
    work_nature_sub 和 track_type 传接口返回的真实编码。workNature 由工具读取叶子 remark 生成；
    voltage_level、voltage_parent_guid、line_guids 必须来自线路查询流程；lineList 由工具生成，
    不要自行组装或编造任何 ID。

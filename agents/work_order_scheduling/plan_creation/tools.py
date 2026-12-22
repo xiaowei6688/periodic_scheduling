@@ -26,7 +26,10 @@ _WORK_NATURE_KEY_FIELDS = (
     "dictKey", "code", "key", "value", "id", "guid", "workNatureSub",
 )
 _TREE_CHILD_FIELDS = ("children", "childList", "nodes")
+_PLAN_PROFESSIONAL_KEYS = {"dms", "tms", "sms"}
 _TREE_LINE_CACHE: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+_AREA_CACHE: dict[tuple[str, str, str], dict[str, str]] = {}
+_LINE_AREA_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 
 
 def _response_data(result: dict[str, Any]) -> Any:
@@ -34,6 +37,14 @@ def _response_data(result: dict[str, Any]) -> Any:
     if code not in (None, 200, "200"):
         raise ApiError(f"业务接口失败 code={code} msg={result.get('msg')!r}")
     return result.get("data", result)
+
+
+def _plan_work_nature_tree(value: Any) -> list[dict[str, Any]]:
+    """只保留计划创建支持的三个专业作业性质分支。"""
+    return [
+        item for item in value if isinstance(item, dict)
+        and str(item.get("dictKey") or "").strip() in _PLAN_PROFESSIONAL_KEYS
+    ] if isinstance(value, list) else []
 
 
 def _selectable_keys(value: Any) -> list[str]:
@@ -131,7 +142,7 @@ def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
     return result
 
 
-def _voltage_levels(value: Any) -> list[dict[str, str]]:
+def _voltage_levels(value: Any, professional_category: str) -> list[dict[str, str]]:
     levels: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for group in value if isinstance(value, list) else []:
@@ -140,11 +151,14 @@ def _voltage_levels(value: Any) -> list[dict[str, str]]:
         children = group.get("children")
         if not isinstance(children, list):
             continue
+        area_code = str(group.get("guid") or group.get("cuGuid") or "").strip()
+        area_name = str(group.get("name") or "").strip()
         for child in children:
             if not isinstance(child, dict):
                 continue
             voltage_level = str(child.get("cuGuid") or "").strip()
             parent_guid = str(child.get("parentGuid") or "").strip()
+            resolved_area_code = area_code or parent_guid
             if not voltage_level or not parent_guid:
                 continue
             identity = (voltage_level, parent_guid)
@@ -155,7 +169,13 @@ def _voltage_levels(value: Any) -> list[dict[str, str]]:
                 "name": str(child.get("name") or voltage_level).strip(),
                 "voltageLevel": voltage_level,
                 "parentGuid": parent_guid,
+                "setAreaCode": resolved_area_code,
+                "areaName": area_name,
             })
+            _AREA_CACHE[(professional_category, voltage_level, parent_guid)] = {
+                "setAreaCode": resolved_area_code,
+                "areaName": area_name,
+            }
     return levels
 
 
@@ -175,6 +195,7 @@ def _tree_voltage_levels(
         if not has_nodes:
             continue
         department_guid = str(department.get("guid") or "").strip()
+        department_name = str(department.get("name") or "").strip()
         for level in department.get("children") or []:
             if not isinstance(level, dict):
                 continue
@@ -186,6 +207,8 @@ def _tree_voltage_levels(
                     "lineGuid": str(item.get("guid") or "").strip(),
                     "lineName": str(item.get("name") or "").strip(),
                     "voltageLevel": voltage_level,
+                    "setAreaCode": department_guid,
+                    "areaName": department_name,
                 }
                 for item in line_items
                 if isinstance(item, dict)
@@ -195,6 +218,12 @@ def _tree_voltage_levels(
             if not voltage_level or not parent_guid or not lines:
                 continue
             _TREE_LINE_CACHE[(professional_category, voltage_level, parent_guid)] = lines
+            _AREA_CACHE[(professional_category, voltage_level, parent_guid)] = {
+                "setAreaCode": department_guid,
+                "areaName": department_name,
+            }
+            for line in lines:
+                _LINE_AREA_CACHE[(professional_category, line["lineGuid"])] = line
             identity = (voltage_level, parent_guid)
             if identity not in seen:
                 seen.add(identity)
@@ -202,12 +231,22 @@ def _tree_voltage_levels(
                     "name": str(level.get("name") or voltage_level).strip(),
                     "voltageLevel": voltage_level,
                     "parentGuid": parent_guid,
+                    "setAreaCode": department_guid,
+                    "areaName": department_name,
                 })
     return levels
 
 
-def _lines(value: Any, voltage_level: str) -> list[dict[str, str]]:
+def _lines(
+    value: Any,
+    voltage_level: str,
+    professional_category: str,
+    parent_guid: str,
+) -> list[dict[str, str]]:
     lines: list[dict[str, str]] = []
+    area = _AREA_CACHE.get((professional_category, voltage_level, parent_guid), {
+        "setAreaCode": parent_guid, "areaName": "",
+    })
     for item in value if isinstance(value, list) else []:
         if not isinstance(item, dict):
             continue
@@ -218,7 +257,9 @@ def _lines(value: Any, voltage_level: str) -> list[dict[str, str]]:
                 "lineGuid": line_guid,
                 "lineName": line_name,
                 "voltageLevel": voltage_level,
+                **area,
             })
+            _LINE_AREA_CACHE[(professional_category, line_guid)] = lines[-1]
     return lines
 
 
@@ -237,7 +278,10 @@ def _fetch_plan_lines(
             "towerTag": "",
         },
     )
-    return _lines(_response_data(result), normalized_voltage)
+    return _lines(
+        _response_data(result), normalized_voltage,
+        professional_code(professional), str(parent_guid).strip(),
+    )
 
 
 def _fetch_tree_lines(
@@ -369,7 +413,7 @@ def get_plan_voltage_levels(
         payload["filter"] = 0
     result = get_shared_client().post(endpoint, payload)
     data = _response_data(result)
-    return _voltage_levels(data) if category == "tms" else _tree_voltage_levels(data, category)
+    return _voltage_levels(data, category) if category == "tms" else _tree_voltage_levels(data, category)
 
 
 @tool("get_plan_lines")
@@ -400,7 +444,7 @@ def get_work_nature_tree() -> Any:
         "/api/zxhc-system/dict-biz/dictionary-tree",
         {"code": "work_nature_tree"},
     )
-    return _response_data(result)
+    return _plan_work_nature_tree(_response_data(result))
 
 
 @tool("get_route_type_tree")
@@ -474,6 +518,31 @@ request_plan_fields = with_progress(
 )
 
 
+@tool("request_plan_area_selection")
+def _request_plan_area_selection(units: list[dict[str, str]]) -> dict[str, Any]:
+    """返回跨单位线路选择时供前端展示的单位候选。"""
+    result: list[dict[str, str]] = []
+    for unit in units:
+        code = str(unit.get("setAreaCode") or unit.get("guid") or "").strip()
+        name = str(unit.get("name") or unit.get("areaName") or "").strip()
+        candidate = {"setAreaCode": code, "name": name}
+        if code and name and candidate not in result:
+            result.append(candidate)
+    if not result:
+        raise ValueError("至少需要一个有效的单位候选")
+    return {"units": result}
+
+
+request_plan_area_selection = with_progress(
+    make_artifact_result_tool(
+        _request_plan_area_selection,
+        artifact_type="plan_creation_area_options",
+        summary=lambda result: f"需要从 {len(result['units'])} 个单位中选择",
+    ),
+    title="生成单位选择项",
+)
+
+
 @tool("assemble_plan_creation")
 def _assemble_plan_creation(
     plan_set_name: str,
@@ -485,7 +554,7 @@ def _assemble_plan_creation(
     voltage_level: str,
     voltage_parent_guid: str,
     line_guids: list[str],
-    area_code: str = "",
+    set_area_code: str = "",
     project_id: str = "",
     inspection_method: str = "1",
     track_type: str = "",
@@ -513,6 +582,41 @@ def _assemble_plan_creation(
     ))
     if not selected_guids:
         raise ValueError("至少选择一条线路后才能组装 lineList")
+    category = professional_code(professional)
+    _available_plan_lines(
+        professional=professional,
+        voltage_level=voltage_level,
+        parent_guid=voltage_parent_guid,
+    )
+    selected_lines = {
+        guid: _LINE_AREA_CACHE.get((category, guid)) for guid in selected_guids
+    }
+    unknown_lines = [guid for guid, line in selected_lines.items() if line is None]
+    if unknown_lines:
+        raise ValueError("所选线路不属于已查询的单位和电压分组：" + ", ".join(unknown_lines))
+    selected_area_code = str(set_area_code or "").strip()
+    units = {
+        line["setAreaCode"]: line.get("areaName", "")
+        for line in selected_lines.values() if line and line.get("setAreaCode")
+    }
+    if selected_area_code:
+        if selected_area_code not in units:
+            raise ValueError("所选单位不包含任何已选线路")
+        selected_guids = [
+            guid for guid in selected_guids
+            if selected_lines[guid]["setAreaCode"] == selected_area_code
+        ]
+    elif len(units) == 1:
+        selected_area_code = next(iter(units))
+    elif len(units) > 1:
+        choices = "、".join(
+            f"{name or code}({code})" for code, name in units.items()
+        )
+        raise ValueError(
+            "所选线路属于多个单位，请先调用 request_plan_area_selection 让用户选择一个单位：" + choices
+        )
+    else:
+        raise ValueError("无法从所选线路确定归属单位")
     if professional == "配电":
         available_lines = _fetch_plan_lines(
             professional=professional,
@@ -562,7 +666,7 @@ def _assemble_plan_creation(
         pre_start_date=pre_start_date,
         pre_end_date=pre_end_date,
         inspection_frequency=inspection_frequency,
-        area_code=area_code,
+        set_area_code=selected_area_code,
         project_id=project_id,
         inspection_method=inspection_method,
         track_type=track_type,
@@ -640,6 +744,7 @@ TOOLS = [
     get_work_nature_tree,
     get_selectable_route_types,
     request_plan_fields,
+    request_plan_area_selection,
     assemble_plan_creation,
 ]
 

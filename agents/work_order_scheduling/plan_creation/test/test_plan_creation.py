@@ -14,12 +14,18 @@ from agents.work_order_scheduling.plan_creation.tools import (
     get_plan_lines,
     get_plan_ownership_units,
     get_plan_voltage_levels,
+    get_work_nature_tree,
     request_plan_fields,
+    request_plan_area_selection,
     _request_plan_fields,
+    _request_plan_area_selection,
     get_route_type_tree,
     get_selectable_route_types,
     _work_nature_remark,
     _TREE_LINE_CACHE,
+    _LINE_AREA_CACHE,
+    _AREA_CACHE,
+    _plan_work_nature_tree,
 )
 
 
@@ -52,6 +58,7 @@ LINE_RESPONSE = [{
 }]
 TREE_RESPONSE = [{
     "guid": "100112102106",
+    "name": "测试单位",
     "parentGuid": "100",
     "nextNodeNum": "1",
     "children": [{
@@ -102,6 +109,25 @@ def tree_response_for(lines, voltage_level="AC110kV", parent_guid="100112102106"
 
 
 class TestPlanAssembly(unittest.TestCase):
+    def setUp(self):
+        _TREE_LINE_CACHE.clear()
+        _LINE_AREA_CACHE.clear()
+        _AREA_CACHE.clear()
+
+    def _cache_lines(self, lines, *, category="dms", area_code="100112102106", area_name="测试单位"):
+        cached = [
+            {
+                **line,
+                "voltageLevel": "AC110kV",
+                "setAreaCode": area_code,
+                "areaName": area_name,
+            }
+            for line in lines
+        ]
+        _TREE_LINE_CACHE[(category, "AC110kV", area_code)] = cached
+        for line in cached:
+            _LINE_AREA_CACHE[(category, line["lineGuid"])] = line
+
     @patch(
         "agents.work_order_scheduling.plan_creation.service._business_today",
         return_value=date(2026, 12, 16),
@@ -290,6 +316,50 @@ class TestPlanAssembly(unittest.TestCase):
         self.assertEqual(result["executionMode"], "随机天")
         self.assertEqual(result["randomInspectionTimes"], "1")
 
+    @patch(
+        "agents.work_order_scheduling.plan_creation.service._business_today",
+        return_value=date(2026, 12, 22),
+    )
+    def test_chinese_month_day_range_uses_current_business_year(self, _today):
+        result = assemble_plan(
+            **{
+                **BASE_INPUT,
+                "pre_start_date": "12月20日",
+                "pre_end_date": "12月30日",
+            },
+            inspection_frequency="天",
+        )
+        self.assertEqual(result["preStartDate"], "2026-12-20 00:00:00")
+        self.assertEqual(result["preEndDate"], "2026-12-30 23:59:59")
+
+    @patch(
+        "agents.work_order_scheduling.plan_creation.service._business_today",
+        return_value=date(2026, 12, 22),
+    )
+    def test_yearless_chinese_date_range_rolls_end_into_next_year(self, _today):
+        result = assemble_plan(
+            **{
+                **BASE_INPUT,
+                "pre_start_date": "12月30日",
+                "pre_end_date": "1月5日",
+            },
+            inspection_frequency="天",
+        )
+        self.assertEqual(result["preStartDate"], "2026-12-30 00:00:00")
+        self.assertEqual(result["preEndDate"], "2027-01-05 23:59:59")
+
+    def test_chinese_date_with_explicit_year_is_supported(self):
+        result = assemble_plan(
+            **{
+                **BASE_INPUT,
+                "pre_start_date": "2027年1月5日",
+                "pre_end_date": "2027年1月6日",
+            },
+            inspection_frequency="天",
+        )
+        self.assertEqual(result["preStartDate"], "2027-01-05 00:00:00")
+        self.assertEqual(result["preEndDate"], "2027-01-06 23:59:59")
+
     def test_custom_month_interval_is_supported(self):
         result = assemble_plan(
             **BASE_INPUT,
@@ -310,6 +380,7 @@ class TestPlanAssembly(unittest.TestCase):
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_artifact_tool_delivers_full_plan_to_frontend(self, get_client):
+        self._cache_lines(LINE_RESPONSE)
         get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         get_client.return_value.post.return_value = {"code": 200, "data": LINE_RESPONSE}
         store = MemoryArtifactStore()
@@ -336,6 +407,8 @@ class TestPlanAssembly(unittest.TestCase):
             "voltageLevel": "AC110kV",
             "jobObject": "b测试输电线路0709",
         }])
+        self.assertEqual(delivered[0][1]["setAreaCode"], "100112102106")
+        self.assertNotIn("areaCode", delivered[0][1])
         self.assertEqual(delivered[0][0].producer, "plan_creation")
         get_client.return_value.post.assert_any_call(
             "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
@@ -350,11 +423,15 @@ class TestPlanAssembly(unittest.TestCase):
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_sms_uses_tree_line_when_object_response_omits_it(self, get_client):
-        _TREE_LINE_CACHE[("sms", "AC35kV", "100112102106")] = [{
+        cached_line = {
             "lineGuid": "tree-line-1",
             "lineName": "测试变电线路",
             "voltageLevel": "AC35kV",
-        }]
+            "setAreaCode": "100112102106",
+            "areaName": "测试单位",
+        }
+        _TREE_LINE_CACHE[("sms", "AC35kV", "100112102106")] = [cached_line]
+        _LINE_AREA_CACHE[("sms", "tree-line-1")] = cached_line
         get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         get_client.return_value.post.return_value = {
             "code": 200, "data": {"records": []},
@@ -400,6 +477,7 @@ class TestPlanAssembly(unittest.TestCase):
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_artifact_tool_rejects_unknown_line_guid(self, get_client):
+        self._cache_lines(LINE_RESPONSE)
         get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         get_client.return_value.post.return_value = {
             "code": 200, "data": tree_response_for(LINE_RESPONSE),
@@ -407,7 +485,7 @@ class TestPlanAssembly(unittest.TestCase):
         store = MemoryArtifactStore()
         run_id = store.begin_run("test-thread")
         tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
-        with self.assertRaisesRegex(ValueError, "线路对象接口未返回所选线路"):
+        with self.assertRaisesRegex(ValueError, "不属于已查询的单位和电压分组"):
             tool.invoke(
                 {
                     **BASE_INPUT,
@@ -427,6 +505,7 @@ class TestPlanAssembly(unittest.TestCase):
             {"lineName": f"测试线路{index:02d}", "lineGuid": f"line-{index:02d}"}
             for index in range(25)
         ]
+        self._cache_lines(lines)
         get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         get_client.return_value.post.return_value = {"code": 200, "data": lines}
         store = MemoryArtifactStore()
@@ -450,6 +529,71 @@ class TestPlanAssembly(unittest.TestCase):
             "voltageLevel": "AC110kV",
             "jobObject": "测试线路24",
         }])
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_artifact_tool_rejects_lines_from_multiple_units(self, get_client):
+        first = {
+            "lineGuid": "line-1", "lineName": "线路一", "voltageLevel": "AC110kV",
+            "setAreaCode": "unit-1", "areaName": "单位一",
+        }
+        second = {
+            "lineGuid": "line-2", "lineName": "线路二", "voltageLevel": "AC110kV",
+            "setAreaCode": "unit-2", "areaName": "单位二",
+        }
+        _TREE_LINE_CACHE[("dms", "AC110kV", "100112102106")] = [first, second]
+        _LINE_AREA_CACHE[("dms", "line-1")] = first
+        _LINE_AREA_CACHE[("dms", "line-2")] = second
+        get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
+        store = MemoryArtifactStore()
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+
+        with self.assertRaisesRegex(ValueError, "属于多个单位"):
+            tool.invoke({
+                **BASE_INPUT, **LINE_TOOL_INPUT,
+                "line_guids": ["line-1", "line-2"],
+                "inspection_frequency": "天",
+            })
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_selected_unit_filters_out_other_unit_lines(self, get_client):
+        first = {
+            "lineGuid": "line-1", "lineName": "线路一", "voltageLevel": "AC110kV",
+            "setAreaCode": "unit-1", "areaName": "单位一",
+        }
+        second = {
+            "lineGuid": "line-2", "lineName": "线路二", "voltageLevel": "AC110kV",
+            "setAreaCode": "unit-2", "areaName": "单位二",
+        }
+        _TREE_LINE_CACHE[("dms", "AC110kV", "100112102106")] = [first, second]
+        _LINE_AREA_CACHE[("dms", "line-1")] = first
+        _LINE_AREA_CACHE[("dms", "line-2")] = second
+        get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
+        get_client.return_value.post.return_value = {"code": 200, "data": [
+            {"lineGuid": "line-1", "lineName": "线路一"},
+        ]}
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("unit-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+
+        tool.invoke({
+            **BASE_INPUT, **LINE_TOOL_INPUT,
+            "line_guids": ["line-1", "line-2"],
+            "set_area_code": "unit-1",
+            "inspection_frequency": "天",
+        }, config={"configurable": {
+            "thread_id": "unit-thread", "artifact_run_id": run_id,
+        }})
+
+        delivered = materialize_artifact_delivery(store, "unit-thread", run_id)
+        self.assertEqual(delivered[0][1]["setAreaCode"], "unit-1")
+        self.assertEqual([line["jobObjectGuid"] for line in delivered[0][1]["lineList"]], ["line-1"])
+        get_client.return_value.post.assert_called_once_with(
+            "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
+            {
+                "lineGuidList": ["line-1"], "towerTagList": [],
+                "professionalCategory": "dms", "lineName": "", "towerName": "",
+            },
+        )
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_artifact_tool_maps_distribution_to_tms(self, get_client):
@@ -491,6 +635,8 @@ class TestPlanAssembly(unittest.TestCase):
 class TestPlanLookupTools(unittest.TestCase):
     def setUp(self):
         _TREE_LINE_CACHE.clear()
+        _LINE_AREA_CACHE.clear()
+        _AREA_CACHE.clear()
 
     def test_work_nature_comes_from_leaf_remark(self):
         self.assertEqual(_work_nature_remark(WORK_NATURE_TREE, "d-example"), "2")
@@ -499,6 +645,31 @@ class TestPlanLookupTools(unittest.TestCase):
         tree = [{"dictKey": "leaf", "remark": "", "children": []}]
         with self.assertRaisesRegex(ValueError, "缺少 remark"):
             _work_nature_remark(tree, "leaf")
+
+    def test_work_nature_tree_keeps_only_supported_professional_roots(self):
+        tree = [
+            {"dictKey": "tms", "dictValue": "输电"},
+            {"dictKey": "sms", "dictValue": "变电"},
+            {"dictKey": "dms", "dictValue": "配电"},
+            {"dictKey": "aj", "dictValue": "安监"},
+            {"dictKey": "sb", "dictValue": "设备"},
+            {"dictKey": "pw", "dictValue": "配网"},
+        ]
+        self.assertEqual(
+            [item["dictKey"] for item in _plan_work_nature_tree(tree)],
+            ["tms", "sms", "dms"],
+        )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_work_nature_tool_filters_unsupported_roots(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": [
+            {"dictKey": "dms", "children": [{"dictKey": "d-example"}]},
+            {"dictKey": "pw", "children": [{"dictKey": "pw-15"}]},
+        ]}
+        result = get_work_nature_tree.invoke({})
+        self.assertEqual(result, [
+            {"dictKey": "dms", "children": [{"dictKey": "d-example"}]},
+        ])
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_voltage_levels_only_include_children_of_expandable_groups(self, get_client):
@@ -517,8 +688,8 @@ class TestPlanLookupTools(unittest.TestCase):
             "dept_code": "dept-1",
         })
         self.assertEqual(result, [
-            {"name": "交流110kV", "voltageLevel": "AC110kV", "parentGuid": "dept-1"},
-            {"name": "交流500kV", "voltageLevel": "AC500kV", "parentGuid": "dept-1"},
+            {"name": "交流110kV", "voltageLevel": "AC110kV", "parentGuid": "dept-1", "setAreaCode": "dept-1", "areaName": ""},
+            {"name": "交流500kV", "voltageLevel": "AC500kV", "parentGuid": "dept-1", "setAreaCode": "dept-1", "areaName": ""},
         ])
         get_client.return_value.post.assert_called_once_with(
             "/api/data-server/imageLib/getTmsVoltageLevel",
@@ -545,6 +716,8 @@ class TestPlanLookupTools(unittest.TestCase):
                     "name": "交流35kV",
                     "voltageLevel": "AC35kV",
                     "parentGuid": "100112102106",
+                    "setAreaCode": "100112102106",
+                    "areaName": "测试单位",
                 }])
                 get_client.return_value.post.assert_called_once_with(endpoint, payload)
 
@@ -558,6 +731,8 @@ class TestPlanLookupTools(unittest.TestCase):
                     "lineGuid": "tree-line-1",
                     "lineName": "测试线路",
                     "voltageLevel": "AC35kV",
+                    "setAreaCode": "100112102106",
+                    "areaName": "测试单位",
                 }])
                 get_client.return_value.post.assert_not_called()
 
@@ -574,6 +749,8 @@ class TestPlanLookupTools(unittest.TestCase):
                 "lineGuid": "4379ac443c28425898e0b73b95fabcf7",
                 "lineName": "b测试输电线路0709",
                 "voltageLevel": "AC110kV",
+                "setAreaCode": "100112102106",
+                "areaName": "",
             }],
             "totalMatches": 1,
             "hasMore": False,
@@ -622,6 +799,8 @@ class TestPlanLookupTools(unittest.TestCase):
                 "lineGuid": "line-2",
                 "lineName": "城南二线",
                 "voltageLevel": "AC110kV",
+                "setAreaCode": "dept-1",
+                "areaName": "",
             }],
             "totalMatches": 1,
             "hasMore": False,
@@ -729,6 +908,7 @@ class TestPlanLookupTools(unittest.TestCase):
                 "get_work_nature_tree",
                 "get_selectable_route_types",
                 "request_plan_fields",
+                "request_plan_area_selection",
                 "assemble_plan_creation",
             ],
         )
@@ -749,6 +929,17 @@ class TestPlanLookupTools(unittest.TestCase):
             {"type": "workNature", "display": True},
             {"type": "startAndEndTime", "display": True},
         ])
+
+    def test_plan_area_selection_normalizes_units(self):
+        result = _request_plan_area_selection.invoke({"units": [
+            {"setAreaCode": "unit-1", "name": "单位一"},
+            {"guid": "unit-2", "areaName": "单位二"},
+            {"setAreaCode": "unit-1", "name": "单位一"},
+        ]})
+        self.assertEqual(result, {"units": [
+            {"setAreaCode": "unit-1", "name": "单位一"},
+            {"setAreaCode": "unit-2", "name": "单位二"},
+        ]})
 
 
 if __name__ == "__main__":

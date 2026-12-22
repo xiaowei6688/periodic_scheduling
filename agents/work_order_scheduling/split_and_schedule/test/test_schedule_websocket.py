@@ -253,6 +253,14 @@ class TestScheduleWebSocket(unittest.TestCase):
         self.assertIn("action.textContent = '填入对话框'", html)
         self.assertIn("input.value = [input.value.trim(), parts.join('，')]", html)
 
+    def test_plan_creation_area_artifact_renders_unit_selector(self):
+        html = CHAT_HTML_FILE.read_text(encoding="utf-8")
+        self.assertIn("function renderPlanAreaOptions(units)", html)
+        self.assertIn("unit?.setAreaCode && unit?.name", html)
+        self.assertIn("select.name = 'setAreaCode'", html)
+        self.assertIn("item.type === 'plan_creation_area_options'", html)
+        self.assertIn("renderPlanAreaOptions(areaArtifact?.data?.units)", html)
+
     def test_plan_creation_page_exposes_plan_creation_test_button(self):
         html = CHAT_HTML_FILE.read_text(encoding="utf-8")
         self.assertIn("id=\"planCreationTest\"", html)

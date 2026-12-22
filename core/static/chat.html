@@ -325,6 +325,29 @@
       };
       form.append(action); card.append(title, form); messages.append(card); scrollDown();
     }
+    function renderPlanAreaOptions(units) {
+      if (!Array.isArray(units) || !units.length) return;
+      const valid = units.filter((unit) => unit?.setAreaCode && unit?.name);
+      if (!valid.length) return;
+      const card = document.createElement('article'); card.className = 'message agent-message plan-field-card';
+      const title = document.createElement('div'); title.className = 'label'; title.textContent = '请选择归属单位';
+      const label = document.createElement('label'); label.textContent = '归属单位';
+      const select = document.createElement('select'); select.name = 'setAreaCode';
+      const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '请选择单位';
+      select.append(placeholder);
+      for (const unit of valid) {
+        const option = document.createElement('option'); option.value = unit.setAreaCode; option.textContent = unit.name;
+        option.dataset.name = unit.name; select.append(option);
+      }
+      const action = document.createElement('button'); action.type = 'button'; action.className = 'approve plan-field-actions'; action.textContent = '填入对话框';
+      action.onclick = () => {
+        const option = select.selectedOptions[0];
+        if (!select.value || !option) return;
+        const text = `归属单位为${option.dataset.name}，单位编码为${select.value}`;
+        input.value = [input.value.trim(), text].filter(Boolean).join('，'); input.focus();
+      };
+      label.append(select); card.append(title, label, action); messages.append(card); scrollDown();
+    }
     function showApproval(event) {
       const approvalTitle = event.display_title || `需要人工审批：${event.tool_name || '工具调用'}`;
       const owner = event.agent_display_name || event.agent || '';
@@ -496,6 +519,8 @@
           renderExamples(exampleArtifact?.data?.examples); finish();
           const fieldArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_fields');
           renderPlanFields(fieldArtifact?.data);
+          const areaArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_area_options');
+          renderPlanAreaOptions(areaArtifact?.data?.units);
         }
         if (event.type === 'error') { showError(event.message); finish(); }
       };
