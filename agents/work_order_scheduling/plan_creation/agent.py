@@ -20,7 +20,7 @@ spec = AgentSpec(
         "connection_data": {
             "examples": [
                 {"question": "下个月对输电500kV的所有线路进行通道日常巡视，尽量安排在每周三上午巡视。"},
-                {"question": "1今天开始到下个月18号，对HLFWZX单位配电35kV的B测试线路0709-1线路进行三跨巡视。"},
+                {"question": "今天开始到下个月18号，对HLFWZX单位配电35kV的B测试线路0709-1线路进行三跨巡视。"},
             ],
         },
     },
