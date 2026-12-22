@@ -11,6 +11,7 @@ from agents.work_order_scheduling.plan_creation.service import assemble_plan, ca
 from agents.work_order_scheduling.plan_creation.tools import (
     TOOLS,
     assemble_plan_creation,
+    calculate_plan_calendar_date,
     get_plan_lines,
     get_plan_ownership_units,
     get_plan_projects,
@@ -1058,6 +1059,19 @@ class TestPlanLookupTools(unittest.TestCase):
         self.assertEqual(titles["get_plan_voltage_levels"], "查询电压等级")
         self.assertEqual(titles["get_plan_lines"], "查询线路")
         self.assertEqual(titles["get_selectable_route_types"], "查询可选航线类型")
+
+    def test_calendar_progress_distinguishes_month_start_and_end(self):
+        summary = (calculate_plan_calendar_date.metadata or {})[
+            "axis_progress_summary"
+        ]
+        self.assertEqual(
+            summary({"offset_months": 1, "boundary": "月初"}),
+            "下个月月初",
+        )
+        self.assertEqual(
+            summary({"offset_months": 1, "boundary": "月末"}),
+            "下个月月末",
+        )
 
     def test_plan_field_request_normalizes_select_and_date_fields(self):
         result = _request_plan_fields.invoke({"fields": ["workNature", "startAndEndTime"]})

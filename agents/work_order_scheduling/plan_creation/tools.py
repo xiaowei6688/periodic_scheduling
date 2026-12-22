@@ -457,6 +457,27 @@ def calculate_plan_calendar_date(
     )
 
 
+def _calendar_progress_summary(args: dict[str, Any]) -> str:
+    base_date = str(args.get("base_date") or "今天").strip()
+    offset_months = int(args.get("offset_months") or 0)
+    if base_date in {"今天", "今日"}:
+        period = {
+            -1: "上个月",
+            0: "本月",
+            1: "下个月",
+        }.get(offset_months)
+        if period is None:
+            direction = "后" if offset_months > 0 else "前"
+            period = f"{abs(offset_months)}个月{direction}"
+    else:
+        period = base_date
+        if offset_months:
+            direction = "后" if offset_months > 0 else "前"
+            period += f"{abs(offset_months)}个月{direction}"
+    boundary = str(args.get("boundary") or "无").strip()
+    return period if boundary == "无" else f"{period}{boundary}"
+
+
 @tool("get_plan_projects")
 def get_plan_projects(professional: Literal["输电", "配电", "变电"]) -> Any:
     """查询指定专业可选单位，仅返回单位 ID 和单位名称。"""
@@ -783,6 +804,7 @@ assemble_plan_creation = with_progress(
 calculate_plan_calendar_date = with_progress(
     calculate_plan_calendar_date,
     title="计算计划日期",
+    summary=_calendar_progress_summary,
 )
 get_plan_voltage_levels = with_progress(
     get_plan_voltage_levels,
