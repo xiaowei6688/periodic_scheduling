@@ -26,6 +26,7 @@ from agents.work_order_scheduling.plan_creation.tools import (
     _LINE_AREA_CACHE,
     _AREA_CACHE,
     _plan_work_nature_tree,
+    _plan_frequency_name,
 )
 
 
@@ -125,6 +126,10 @@ class TestPlanAssembly(unittest.TestCase):
             for line in lines
         ]
         _TREE_LINE_CACHE[(category, "AC110kV", area_code)] = cached
+        _AREA_CACHE[(category, "AC110kV", area_code)] = {
+            "setAreaCode": area_code,
+            "areaName": area_name,
+        }
         for line in cached:
             _LINE_AREA_CACHE[(category, line["lineGuid"])] = line
 
@@ -409,6 +414,10 @@ class TestPlanAssembly(unittest.TestCase):
         }])
         self.assertEqual(delivered[0][1]["setAreaCode"], "100112102106")
         self.assertNotIn("areaCode", delivered[0][1])
+        self.assertEqual(
+            delivered[0][1]["planSetName"],
+            "2027年测试单位输电通道巡检每天1次增补",
+        )
         self.assertEqual(delivered[0][0].producer, "plan_creation")
         get_client.return_value.post.assert_any_call(
             "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
@@ -587,6 +596,10 @@ class TestPlanAssembly(unittest.TestCase):
         delivered = materialize_artifact_delivery(store, "unit-thread", run_id)
         self.assertEqual(delivered[0][1]["setAreaCode"], "unit-1")
         self.assertEqual([line["jobObjectGuid"] for line in delivered[0][1]["lineList"]], ["line-1"])
+        self.assertEqual(
+            delivered[0][1]["planSetName"],
+            "2027年单位一输电通道巡检每天1次增补",
+        )
         get_client.return_value.post.assert_called_once_with(
             "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
             {
@@ -597,6 +610,7 @@ class TestPlanAssembly(unittest.TestCase):
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_artifact_tool_maps_distribution_to_tms(self, get_client):
+        self._cache_lines(LINE_RESPONSE, category="tms")
         get_client.return_value.get.return_value = {"code": 200, "data": WORK_NATURE_TREE}
         get_client.return_value.post.return_value = {"code": 200, "data": LINE_RESPONSE}
         store = MemoryArtifactStore()
@@ -616,6 +630,24 @@ class TestPlanAssembly(unittest.TestCase):
         )
         delivered = materialize_artifact_delivery(store, "test-thread", run_id)
         self.assertEqual(delivered[0][1]["speciality"], "tms")
+        self.assertEqual(
+            delivered[0][1]["planSetName"],
+            "2027年测试单位配电通道巡检每天1次增补",
+        )
+
+    def test_generated_plan_name_frequency_text_uses_normalized_counts(self):
+        cases = [
+            ({"inspectionFrequency": "天", "dailyInspectionFrequency": "2"}, "每天2次"),
+            ({"inspectionFrequency": "周", "randomInspectionTimes": "1"}, "每周1次"),
+            ({"inspectionFrequency": "周", "weeklyFrequency": "1,4"}, "每周2次"),
+            ({"inspectionFrequency": "月", "randomInspectionTimes": "3"}, "每月3次"),
+            ({"inspectionFrequency": "周期内", "withinCycleTimes": "4"}, "周期内4次"),
+            ({"inspectionFrequency": "自定义", "customIntervalDays": 3}, "每3天1次"),
+            ({"inspectionFrequency": "自定义", "customIntervalMonths": 2}, "每2个月1次"),
+        ]
+        for plan, expected in cases:
+            with self.subTest(plan=plan):
+                self.assertEqual(_plan_frequency_name(plan), expected)
 
     def test_artifact_tool_rejects_professional_code_from_model(self):
         store = MemoryArtifactStore()
@@ -931,15 +963,30 @@ class TestPlanLookupTools(unittest.TestCase):
         ])
 
     def test_plan_area_selection_normalizes_units(self):
-        result = _request_plan_area_selection.invoke({"units": [
+        units = [
             {"setAreaCode": "unit-1", "name": "单位一"},
             {"guid": "unit-2", "areaName": "单位二"},
             {"setAreaCode": "unit-1", "name": "单位一"},
-        ]})
-        self.assertEqual(result, {"units": [
+        ]
+        result = _request_plan_area_selection.invoke({"units": units})
+        self.assertEqual(result, [{
+            "type": "setAreaCode", "display": True, "units": [
             {"setAreaCode": "unit-1", "name": "单位一"},
             {"setAreaCode": "unit-2", "name": "单位二"},
-        ]})
+        ]}])
+
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("area-thread")
+        tool = bind_artifact_store(request_plan_area_selection, store, "plan_creation")
+        tool.invoke(
+            {"units": units},
+            config={"configurable": {
+                "thread_id": "area-thread", "artifact_run_id": run_id,
+            }},
+        )
+        delivered = materialize_artifact_delivery(store, "area-thread", run_id)
+        self.assertEqual(delivered[0][0].type, "plan_creation_fields")
+        self.assertEqual(delivered[0][1], result)
 
 
 if __name__ == "__main__":

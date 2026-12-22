@@ -281,6 +281,8 @@
     }
     function renderPlanFields(data) {
       if (!Array.isArray(data)) return;
+      const areaField = data.find((item) => item?.display === true && item.type === 'setAreaCode');
+      if (areaField) renderPlanAreaOptions(areaField.units);
       const fieldTypes = [...new Set(data.filter((item) => item?.display === true)
         .map((item) => item.type)
         .filter((type) => ['workNature', 'startTime', 'endTime', 'startAndEndTime'].includes(type)))];
@@ -517,10 +519,8 @@
         if (event.type === 'done') {
           const exampleArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_examples');
           renderExamples(exampleArtifact?.data?.examples); finish();
-          const fieldArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_fields');
-          renderPlanFields(fieldArtifact?.data);
-          const areaArtifact = event.artifacts?.find((item) => item.type === 'plan_creation_area_options');
-          renderPlanAreaOptions(areaArtifact?.data?.units);
+          const fieldArtifacts = event.artifacts?.filter((item) => item.type === 'plan_creation_fields') || [];
+          for (const fieldArtifact of fieldArtifacts) renderPlanFields(fieldArtifact.data);
         }
         if (event.type === 'error') { showError(event.message); finish(); }
       };

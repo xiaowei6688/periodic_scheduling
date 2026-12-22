@@ -107,10 +107,10 @@ def _route_type_index(value: Any) -> dict[str, str]:
     return index
 
 
-def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
+def _work_nature_leaf(value: Any, work_nature_sub: str) -> dict[str, str]:
     target = str(work_nature_sub).strip()
 
-    def find(item: Any) -> str | None:
+    def find(item: Any) -> dict[str, str] | None:
         if isinstance(item, list):
             for child in item:
                 result = find(child)
@@ -133,13 +133,53 @@ def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
             remark = str(item.get("remark") or "").strip()
             if not remark:
                 raise ValueError(f"二级作业性质 {target!r} 的叶子节点缺少 remark")
-            return remark
+            name = str(item.get("dictValue") or item.get("name") or "").strip()
+            if not name:
+                raise ValueError(f"二级作业性质 {target!r} 的叶子节点缺少名称")
+            return {"remark": remark, "name": name}
         return find(children)
 
     result = find(value)
     if result is None:
         raise ValueError(f"作业性质树中未找到叶子节点 {target!r}")
     return result
+
+
+def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
+    return _work_nature_leaf(value, work_nature_sub)["remark"]
+
+
+def _plan_frequency_name(result: dict[str, Any]) -> str:
+    frequency = result["inspectionFrequency"]
+    if frequency == "天":
+        return f"每天{result['dailyInspectionFrequency']}次"
+    if frequency == "周":
+        times = (
+            len(result["weeklyFrequency"].split(","))
+            if result.get("weeklyFrequency") else int(result["randomInspectionTimes"])
+        )
+        return f"每周{times}次"
+    if frequency == "月":
+        times = (
+            len(result["monthlyFrequency"].split(","))
+            if result.get("monthlyFrequency") else int(result["randomInspectionTimes"])
+        )
+        return f"每月{times}次"
+    if frequency == "周期内":
+        return f"周期内{result['withinCycleTimes']}次"
+    if "customIntervalDays" in result:
+        return f"每{result['customIntervalDays']}天1次"
+    return f"每{result['customIntervalMonths']}个月1次"
+
+
+def _generated_plan_set_name(
+    result: dict[str, Any], *, area_name: str, professional: str, work_nature_name: str,
+) -> str:
+    year = result["preStartDate"][:4]
+    return (
+        f"{year}年{area_name}{professional}{work_nature_name}"
+        f"{_plan_frequency_name(result)}增补"
+    )
 
 
 def _voltage_levels(value: Any, professional_category: str) -> list[dict[str, str]]:
@@ -519,7 +559,7 @@ request_plan_fields = with_progress(
 
 
 @tool("request_plan_area_selection")
-def _request_plan_area_selection(units: list[dict[str, str]]) -> dict[str, Any]:
+def _request_plan_area_selection(units: list[dict[str, str]]) -> list[dict[str, Any]]:
     """返回跨单位线路选择时供前端展示的单位候选。"""
     result: list[dict[str, str]] = []
     for unit in units:
@@ -530,14 +570,14 @@ def _request_plan_area_selection(units: list[dict[str, str]]) -> dict[str, Any]:
             result.append(candidate)
     if not result:
         raise ValueError("至少需要一个有效的单位候选")
-    return {"units": result}
+    return [{"type": "setAreaCode", "display": True, "units": result}]
 
 
 request_plan_area_selection = with_progress(
     make_artifact_result_tool(
         _request_plan_area_selection,
-        artifact_type="plan_creation_area_options",
-        summary=lambda result: f"需要从 {len(result['units'])} 个单位中选择",
+        artifact_type="plan_creation_fields",
+        summary=lambda result: f"需要从 {len(result[0]['units'])} 个单位中选择",
     ),
     title="生成单位选择项",
 )
@@ -576,7 +616,7 @@ def _assemble_plan_creation(
         "/api/zxhc-system/dict-biz/dictionary-tree",
         {"code": "work_nature_tree"},
     ))
-    work_nature = _work_nature_remark(tree, work_nature_sub)
+    work_nature_leaf = _work_nature_leaf(tree, work_nature_sub)
     selected_guids = list(dict.fromkeys(
         str(value).strip() for value in line_guids if str(value).strip()
     ))
@@ -617,6 +657,9 @@ def _assemble_plan_creation(
         )
     else:
         raise ValueError("无法从所选线路确定归属单位")
+    selected_area_name = str(units.get(selected_area_code) or "").strip()
+    if not selected_area_name:
+        raise ValueError("无法从所选线路确定归属单位名称")
     if professional == "配电":
         available_lines = _fetch_plan_lines(
             professional=professional,
@@ -658,10 +701,10 @@ def _assemble_plan_creation(
         }
         for guid in selected_guids
     ]
-    return assemble_plan(
-        plan_set_name=plan_set_name,
+    result = assemble_plan(
+        plan_set_name=plan_set_name or "自动生成",
         professional=professional,
-        work_nature=work_nature,
+        work_nature=work_nature_leaf["remark"],
         work_nature_sub=work_nature_sub,
         pre_start_date=pre_start_date,
         pre_end_date=pre_end_date,
@@ -684,6 +727,13 @@ def _assemble_plan_creation(
         tower_labels=tower_labels,
         line_list=line_list,
     )
+    result["planSetName"] = _generated_plan_set_name(
+        result,
+        area_name=selected_area_name,
+        professional=professional,
+        work_nature_name=work_nature_leaf["name"],
+    )
+    return result
 
 
 def _plan_summary(result: dict[str, Any]) -> str:

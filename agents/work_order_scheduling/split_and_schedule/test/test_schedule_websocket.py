@@ -258,8 +258,9 @@ class TestScheduleWebSocket(unittest.TestCase):
         self.assertIn("function renderPlanAreaOptions(units)", html)
         self.assertIn("unit?.setAreaCode && unit?.name", html)
         self.assertIn("select.name = 'setAreaCode'", html)
-        self.assertIn("item.type === 'plan_creation_area_options'", html)
-        self.assertIn("renderPlanAreaOptions(areaArtifact?.data?.units)", html)
+        self.assertIn("item?.display === true && item.type === 'setAreaCode'", html)
+        self.assertIn("renderPlanAreaOptions(areaField.units)", html)
+        self.assertNotIn("item.type === 'plan_creation_area_options'", html)
 
     def test_plan_creation_page_exposes_plan_creation_test_button(self):
         html = CHAT_HTML_FILE.read_text(encoding="utf-8")
