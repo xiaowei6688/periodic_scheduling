@@ -29,9 +29,11 @@ SYSTEM_PROMPT = """\
      所选线路属于多个单位时，必须调用 request_plan_area_selection，把去重后的单位名称和 setAreaCode
      放入 Artifact 让用户选择，不得调用 assemble_plan_creation；用户选定后只保留该单位下的线路；
    - 未确定电压等级时不得调用 assemble_plan_creation；指定线路时不得编造 lineName 或 lineGuid。
-3. 作业性质必须调用 get_work_nature_tree 获取，并根据当前专业选择唯一的最终叶子节点，取得该
-   叶子节点的英文标识作为 workNatureSub。不要向组装工具传 workNature；组装工具会重新查询树，
-   从该最终叶子节点的 remark 确定 workNature。无法唯一匹配时向用户追问。
+3. 作业性质必须调用 get_work_nature_tree，并把当前中文专业传给 professional、用户原始作业性质表达
+   （例如“三跨巡视”）传给 work_nature_name。作业性质可能配置在第二级或第三级；工具会在当前专业下
+   匹配所有带有效 remark 的可选节点。matches 只有一项时，直接使用其 workNatureSub，不得因其层级
+   继续追问；没有匹配或存在多个匹配时才向用户确认。不要向组装工具传 workNature；组装工具会重新
+   查询树，并从所选节点的 remark 确定 workNature。
 4. 下列作业性质需要解析航线：
    tms：本体日常巡视、红外巡视、鸟害巡视、三跨巡视、导线巡视、光缆检测；
    dms：自主化巡检、故障巡视、红外巡视。

@@ -193,24 +193,69 @@ def _work_nature_leaf(value: Any, work_nature_sub: str) -> dict[str, str]:
              if item.get(field) not in (None, "")),
             "",
         )
-        if node_key == target and not children:
+        if node_key == target:
             remark = str(item.get("remark") or "").strip()
             if not remark:
-                raise ValueError(f"二级作业性质 {target!r} 的叶子节点缺少 remark")
+                raise ValueError(f"作业性质 {target!r} 缺少 remark")
             name = str(item.get("dictValue") or item.get("name") or "").strip()
             if not name:
-                raise ValueError(f"二级作业性质 {target!r} 的叶子节点缺少名称")
+                raise ValueError(f"作业性质 {target!r} 缺少名称")
             return {"remark": remark, "name": name}
         return find(children)
 
     result = find(value)
     if result is None:
-        raise ValueError(f"作业性质树中未找到叶子节点 {target!r}")
+        raise ValueError(f"作业性质树中未找到可选节点 {target!r}")
     return result
 
 
 def _work_nature_remark(value: Any, work_nature_sub: str) -> str:
     return _work_nature_leaf(value, work_nature_sub)["remark"]
+
+
+def _work_nature_matches(
+    value: Any,
+    professional: str,
+    work_nature_name: str,
+) -> list[dict[str, str]]:
+    category = professional_code(professional)
+    query = re.sub(r"\s+", "", str(work_nature_name or "")).casefold()
+    roots = [
+        item for item in _plan_work_nature_tree(value)
+        if str(item.get("dictKey") or "").strip() == category
+    ]
+    exact: list[dict[str, str]] = []
+    partial: list[dict[str, str]] = []
+
+    def visit(item: Any, path: list[str]) -> None:
+        if not isinstance(item, dict):
+            return
+        name = str(item.get("dictValue") or item.get("name") or "").strip()
+        key = str(item.get("dictKey") or "").strip()
+        remark = str(item.get("remark") or "").strip()
+        current_path = [*path, name] if name else path
+        normalized_name = re.sub(r"\s+", "", name).casefold()
+        if query and key and name and remark:
+            candidate = {
+                "workNatureSub": key,
+                "name": name,
+                "workNature": remark,
+                "path": " - ".join(current_path),
+            }
+            if normalized_name == query:
+                exact.append(candidate)
+            elif query in normalized_name or normalized_name in query:
+                partial.append(candidate)
+        for field in _TREE_CHILD_FIELDS:
+            children = item.get(field)
+            if isinstance(children, list):
+                for child in children:
+                    visit(child, current_path)
+                break
+
+    for root in roots:
+        visit(root, [])
+    return exact or partial
 
 
 def _plan_frequency_name(result: dict[str, Any]) -> str:
@@ -540,13 +585,20 @@ def get_plan_lines(
 
 
 @tool("get_work_nature_tree")
-def get_work_nature_tree() -> Any:
-    """查询作业性质树，用于解析一级和二级作业性质编码。"""
+def get_work_nature_tree(
+    professional: Literal["输电", "配电", "变电"] | None = None,
+    work_nature_name: str = "",
+) -> Any:
+    """查询作业性质；提供专业和用户原始名称时，返回可直接选择的匹配节点。"""
     result = get_shared_client().get(
         "/api/zxhc-system/dict-biz/dictionary-tree",
         {"code": "work_nature_tree"},
     )
-    return _plan_work_nature_tree(_response_data(result))
+    data = _response_data(result)
+    if professional and str(work_nature_name or "").strip():
+        matches = _work_nature_matches(data, professional, work_nature_name)
+        return {"matches": matches, "totalMatches": len(matches)}
+    return _plan_work_nature_tree(data)
 
 
 @tool("get_route_type_tree")

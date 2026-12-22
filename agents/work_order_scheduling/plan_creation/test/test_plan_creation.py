@@ -29,6 +29,7 @@ from agents.work_order_scheduling.plan_creation.tools import (
     _AREA_CACHE,
     _plan_work_nature_tree,
     _plan_frequency_name,
+    _work_nature_matches,
 )
 
 
@@ -742,6 +743,47 @@ class TestPlanLookupTools(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "缺少 remark"):
             _work_nature_remark(tree, "leaf")
 
+    def test_work_nature_accepts_selectable_node_with_children(self):
+        tree = [{
+            "dictKey": "parent",
+            "dictValue": "三跨巡视",
+            "remark": "101",
+            "children": [{"dictKey": "child", "dictValue": "子项"}],
+        }]
+        self.assertEqual(_work_nature_remark(tree, "parent"), "101")
+
+    def test_work_nature_matches_name_within_professional(self):
+        tree = [{
+            "dictKey": "dms",
+            "dictValue": "配电",
+            "children": [{
+                "dictKey": "d-special",
+                "dictValue": "专项巡视",
+                "children": [{
+                    "dictKey": "d-skxs",
+                    "dictValue": "三跨巡视",
+                    "remark": "1",
+                }],
+            }],
+        }, {
+            "dictKey": "tms",
+            "dictValue": "输电",
+            "children": [{
+                "dictKey": "t-skxs",
+                "dictValue": "三跨巡视",
+                "remark": "101",
+            }],
+        }]
+        self.assertEqual(
+            _work_nature_matches(tree, "配电", "三跨巡视"),
+            [{
+                "workNatureSub": "d-skxs",
+                "name": "三跨巡视",
+                "workNature": "1",
+                "path": "配电 - 专项巡视 - 三跨巡视",
+            }],
+        )
+
     def test_work_nature_tree_keeps_only_supported_professional_roots(self):
         tree = [
             {"dictKey": "tms", "dictValue": "输电"},
@@ -766,6 +808,31 @@ class TestPlanLookupTools(unittest.TestCase):
         self.assertEqual(result, [
             {"dictKey": "dms", "children": [{"dictKey": "d-example"}]},
         ])
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_work_nature_tool_resolves_user_name(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": [{
+            "dictKey": "dms",
+            "dictValue": "配电",
+            "children": [{
+                "dictKey": "d-skxs",
+                "dictValue": "三跨巡视",
+                "remark": "1",
+            }],
+        }]}
+        result = get_work_nature_tree.invoke({
+            "professional": "配电",
+            "work_nature_name": "三跨",
+        })
+        self.assertEqual(result, {
+            "matches": [{
+                "workNatureSub": "d-skxs",
+                "name": "三跨巡视",
+                "workNature": "1",
+                "path": "配电 - 三跨巡视",
+            }],
+            "totalMatches": 1,
+        })
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_voltage_levels_only_include_children_of_expandable_groups(self, get_client):
