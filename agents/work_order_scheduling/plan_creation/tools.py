@@ -473,12 +473,12 @@ def _available_plan_lines(
 def get_plan_ownership_units(
     professional: Literal["输电", "配电", "变电"],
 ) -> Any:
-    """查询指定专业可选的归属单位。professional 必须传用户表达的中文专业。"""
+    """查询指定专业可选单位，返回电压树可直接使用的 areaCode 和 areaCodeZh。"""
     result = get_shared_client().get(
-        "/api/zxhc-system/dict-biz/dictionary",
-        {"code": professional_area_code(professional)},
+        "/api/main-cycle-server/projectTree/projectCollection",
+        {"professionalCategory": professional_code(professional)},
     )
-    return _response_data(result)
+    return _project_units(_response_data(result))
 
 
 @tool("calculate_plan_calendar_date")
@@ -488,6 +488,7 @@ def calculate_plan_calendar_date(
     offset_months: int = 0,
     offset_weeks: int = 0,
     offset_days: int = 0,
+    day_of_month: int = 0,
     boundary: Literal[
         "无", "周初", "周末", "月初", "月末", "季度初", "季度末", "年初", "年末"
     ] = "无",
@@ -497,7 +498,8 @@ def calculate_plan_calendar_date(
     """执行自然语言时间对应的结构化日历计算；基准默认是上海时区的今天。"""
     return calculate_plan_date(
         base_date=base_date, offset_years=offset_years, offset_months=offset_months,
-        offset_weeks=offset_weeks, offset_days=offset_days, boundary=boundary,
+        offset_weeks=offset_weeks, offset_days=offset_days,
+        day_of_month=day_of_month, boundary=boundary,
         weekday=weekday, weekday_direction=weekday_direction,
     )
 
@@ -520,6 +522,9 @@ def _calendar_progress_summary(args: dict[str, Any]) -> str:
             direction = "后" if offset_months > 0 else "前"
             period += f"{abs(offset_months)}个月{direction}"
     boundary = str(args.get("boundary") or "无").strip()
+    day_of_month = int(args.get("day_of_month") or 0)
+    if day_of_month:
+        period += f"{day_of_month}号"
     return period if boundary == "无" else f"{period}{boundary}"
 
 
@@ -657,8 +662,6 @@ def _request_plan_fields(fields: list[str]) -> list[dict[str, Any]]:
         name = str(field or "").strip()
         if name in allowed and {"type": name, "display": True} not in result:
             result.append({"type": name, "display": True})
-    if not result:
-        raise ValueError("至少需要一个有效的计划字段类型")
     return result
 
 
@@ -666,7 +669,10 @@ request_plan_fields = with_progress(
     make_artifact_result_tool(
         _request_plan_fields,
         artifact_type="plan_creation_fields",
-        summary=lambda result: f"需要补充 {len(result)} 个计划字段",
+        summary=lambda result: (
+            f"需要补充 {len(result)} 个计划字段"
+            if result else "无需补充计划字段"
+        ),
     ),
     title="生成计划字段选择项",
 )

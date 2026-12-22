@@ -56,6 +56,7 @@ def calculate_plan_date(
     offset_months: int = 0,
     offset_weeks: int = 0,
     offset_days: int = 0,
+    day_of_month: int = 0,
     boundary: str = "无",
     weekday: int = 0,
     weekday_direction: str = "本周",
@@ -73,6 +74,12 @@ def calculate_plan_date(
     month = month_zero + 1
     day = min(current.day, calendar.monthrange(year, month)[1])
     current = date(year, month, day) + timedelta(weeks=offset_weeks, days=offset_days)
+
+    if day_of_month:
+        last_day = calendar.monthrange(current.year, current.month)[1]
+        if day_of_month < 1 or day_of_month > last_day:
+            raise ValueError(f"{current.year}年{current.month}月没有{day_of_month}号")
+        current = current.replace(day=day_of_month)
 
     if boundary == "周初":
         current -= timedelta(days=current.weekday())

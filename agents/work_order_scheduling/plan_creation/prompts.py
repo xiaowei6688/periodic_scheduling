@@ -7,10 +7,12 @@ SYSTEM_PROMPT = """\
 规则：
 1. 专业按以下口径映射：输电=tms、配电=dms、变电=sms。所有工具的 professional 参数必须
    原样传用户表达的中文专业“输电”“配电”或“变电”，禁止直接传 dms、tms、sms；编码由工具转换。
-2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects，后者只返回
-   areaCode（单位ID）和 areaCodeZh（单位名称）。
-   从接口结果中选择唯一匹配项；没有唯一匹配时向用户列出候选，不得猜测编码。已明确单位时，调用
-   get_plan_voltage_levels 必须把该单位编码传入 dept_code，只能选择该单位下的电压等级和线路。
+2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects。两个工具均
+   返回 areaCode（电压树使用的业务单位编码）和 areaCodeZh（单位名称）。从接口结果中选择唯一匹配项；
+   不得使用单位字典记录的 id/guid 代替 areaCode。没有唯一匹配时向用户列出候选，不得猜测编码。
+   已明确单位时，调用 get_plan_voltage_levels 必须把 areaCode 原样传入 dept_code，只能选择该单位下的
+   电压等级和线路。同一 professional、dept_code、user_voltage 组合只能查询一次；结果为空时不得通过
+   改写电压表达或清空 dept_code 重复调用。
    输电的电压接口是“单位 -> 电压等级”两级结构，线路必须由 get_plan_lines 调用
    /api/data-server/imageLib/getImageLibLineList 查询；配电和变电是“单位 -> 电压等级 -> 线路”三级结构，
    线路由电压树结果解析。不得混用不同专业的树结构。
@@ -63,10 +65,14 @@ SYSTEM_PROMPT = """\
    传“自动生成”即可，不要根据用户描述自行命名。
    对“今天、本月最后一天、下个月月初、三周后的周五、明年季度末”等相对或日历表达，
    必须先将语义拆成偏移量、边界、星期规则并调用 calculate_plan_calendar_date，禁止模型心算。
+   用户说“本月/下个月N号”时，月份用 offset_months，日号必须用 day_of_month；例如“下个月18号”
+   必须传 offset_months=1、day_of_month=18，禁止把18号换算成 offset_days。
    将工具返回的 date 传入 pre_start_date/pre_end_date。含节假日或工作日时没有业务日历依据，必须追问。
 8. 缺少专业时先追问。缺少二级作业性质或起止日期时，调用 request_plan_fields 返回最小字段提示对象：
    作业性质使用 workNature；只缺开始时间使用 startTime；只缺结束时间使用 endTime；两者都缺使用
    startAndEndTime。返回对象只允许包含 type 和 display=true，不要自行扩展结构。
+   仅在至少缺少一个上述字段时调用 request_plan_fields；字段齐全时禁止传空数组或调用该工具，直接继续查询
+   电压、线路并组装计划。
    仅当用户明确要求固定执行却没给具体日子时，
    才追问周几或几号；只说“每周”或“每月”不属于固定执行。
 9. 调用 assemble_plan_creation 时，professional 传中文专业；set_area_code、project_id、

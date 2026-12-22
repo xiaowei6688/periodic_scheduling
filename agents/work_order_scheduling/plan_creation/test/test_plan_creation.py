@@ -152,6 +152,25 @@ class TestPlanAssembly(unittest.TestCase):
             calculate_plan_date(offset_years=1, boundary="季度末")["date"],
             "2027-12-31",
         )
+
+    @patch(
+        "agents.work_order_scheduling.plan_creation.service._business_today",
+        return_value=date(2026, 12, 22),
+    )
+    def test_next_month_specific_day(self, _today):
+        self.assertEqual(
+            calculate_plan_date(offset_months=1, day_of_month=18)["date"],
+            "2027-01-18",
+        )
+
+    @patch(
+        "agents.work_order_scheduling.plan_creation.service._business_today",
+        return_value=date(2026, 1, 22),
+    )
+    def test_invalid_day_of_month_is_rejected(self, _today):
+        with self.assertRaisesRegex(ValueError, "没有30号"):
+            calculate_plan_date(offset_months=1, day_of_month=30)
+
     def test_weekly_fixed_plan_uses_word_contract_fields(self):
         result = assemble_plan(
             **BASE_INPUT,
@@ -1010,15 +1029,20 @@ class TestPlanLookupTools(unittest.TestCase):
             "hasMore": False,
         })
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
-    def test_unit_lookup_uses_area_dictionary_code(self, get_client):
-        get_client.return_value.get.return_value = {"code": 200, "data": [
-            {"dictKey": "unit-1", "dictValue": "单位一"}
-        ]}
-        result = get_plan_ownership_units.invoke({"professional": "输电"})
-        self.assertEqual(result[0]["dictKey"], "unit-1")
+    def test_unit_lookup_returns_voltage_tree_area_code(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": [{
+            "id": "2041345667801485313",
+            "areaCode": "100112102106",
+            "areaCodeZh": "HLFWZX",
+        }]}
+        result = get_plan_ownership_units.invoke({"professional": "配电"})
+        self.assertEqual(result, [{
+            "areaCode": "100112102106",
+            "areaCodeZh": "HLFWZX",
+        }])
         get_client.return_value.get.assert_called_once_with(
-            "/api/zxhc-system/dict-biz/dictionary",
-            {"code": "tms_area"},
+            "/api/main-cycle-server/projectTree/projectCollection",
+            {"professionalCategory": "dms"},
         )
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
@@ -1139,6 +1163,10 @@ class TestPlanLookupTools(unittest.TestCase):
             summary({"offset_months": 1, "boundary": "月末"}),
             "下个月月末",
         )
+        self.assertEqual(
+            summary({"offset_months": 1, "day_of_month": 18}),
+            "下个月18号",
+        )
 
     def test_plan_field_request_normalizes_select_and_date_fields(self):
         result = _request_plan_fields.invoke({"fields": ["workNature", "startAndEndTime"]})
@@ -1146,6 +1174,12 @@ class TestPlanLookupTools(unittest.TestCase):
             {"type": "workNature", "display": True},
             {"type": "startAndEndTime", "display": True},
         ])
+
+    def test_empty_plan_field_request_is_safe(self):
+        self.assertEqual(_request_plan_fields.invoke({"fields": []}), [])
+        self.assertEqual(
+            _request_plan_fields.invoke({"fields": ["unknown"]}), [],
+        )
 
     def test_plan_area_selection_normalizes_units(self):
         units = [
