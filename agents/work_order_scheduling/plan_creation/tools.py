@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from langchain_core.tools import tool
@@ -45,6 +46,69 @@ def _plan_work_nature_tree(value: Any) -> list[dict[str, Any]]:
         item for item in value if isinstance(item, dict)
         and str(item.get("dictKey") or "").strip() in _PLAN_PROFESSIONAL_KEYS
     ] if isinstance(value, list) else []
+
+
+def _project_units(value: Any) -> list[dict[str, str]]:
+    """Extract the unit identity fields needed from the project collection tree."""
+    units: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def visit(item: Any) -> None:
+        if isinstance(item, list):
+            for child in item:
+                visit(child)
+            return
+        if not isinstance(item, dict):
+            return
+        area_code = str(item.get("areaCode") or "").strip()
+        area_name = str(item.get("areaCodeZh") or "").strip()
+        if area_code and area_name and area_code not in seen:
+            seen.add(area_code)
+            units.append({"areaCode": area_code, "areaCodeZh": area_name})
+        for child in item.values():
+            if isinstance(child, (dict, list)):
+                visit(child)
+
+    visit(value)
+    return units
+
+
+def _filter_voltage_levels(
+    levels: list[dict[str, str]], user_voltage: str,
+) -> list[dict[str, str]]:
+    query = re.sub(r"\s+", "", str(user_voltage or "")).casefold()
+    if not query:
+        return levels
+    query_numbers = re.findall(r"\d+(?:\.\d+)?", query)
+    query_current = (
+        "dc" if "直流" in query or query.startswith("dc")
+        else "ac" if "交流" in query or query.startswith("ac")
+        else ""
+    )
+    matches: list[dict[str, str]] = []
+    for level in levels:
+        code = re.sub(r"\s+", "", level["voltageLevel"]).casefold()
+        name = re.sub(r"\s+", "", level["name"]).casefold()
+        if query in (code, name):
+            matches.append(level)
+            continue
+        candidate_numbers = re.findall(r"\d+(?:\.\d+)?", code + name)
+        candidate_current = (
+            "dc" if "直流" in name or code.startswith("dc")
+            else "ac" if "交流" in name or code.startswith("ac")
+            else ""
+        )
+        if (
+            query_numbers
+            and query_numbers[0] in candidate_numbers
+            and (
+                not query_current
+                or not candidate_current
+                or query_current == candidate_current
+            )
+        ):
+            matches.append(level)
+    return matches
 
 
 def _selectable_keys(value: Any) -> list[str]:
@@ -325,7 +389,7 @@ def _fetch_plan_lines(
 
 
 def _fetch_tree_lines(
-    professional: Literal["输电", "变电"],
+    professional: Literal["配电", "变电"],
     voltage_level: str,
     parent_guid: str,
 ) -> list[dict[str, str]]:
@@ -355,38 +419,9 @@ def _available_plan_lines(
     voltage_level: str,
     parent_guid: str,
 ) -> list[dict[str, str]]:
-    if professional == "配电":
+    if professional == "输电":
         return _fetch_plan_lines(professional, voltage_level, parent_guid)
     return _fetch_tree_lines(professional, voltage_level, parent_guid)
-
-
-def _line_objects(value: Any) -> list[dict[str, str]]:
-    objects: list[dict[str, str]] = []
-
-    def visit(item: Any) -> None:
-        if isinstance(item, list):
-            for child in item:
-                visit(child)
-            return
-        if not isinstance(item, dict):
-            return
-        guid = str(
-            item.get("lineGuid") or item.get("jobObjectGuid")
-            or item.get("guid") or item.get("objectGuid") or ""
-        ).strip()
-        name = str(
-            item.get("lineName") or item.get("jobObject")
-            or item.get("name") or item.get("objectName") or ""
-        ).strip()
-        if guid and name:
-            objects.append({"lineGuid": guid, "lineName": name})
-            return
-        for field in ("records", "list", "rows", "content", "children", "data"):
-            if field in item:
-                visit(item[field])
-
-    visit(value)
-    return objects
 
 
 @tool("get_plan_ownership_units")
@@ -424,20 +459,21 @@ def calculate_plan_calendar_date(
 
 @tool("get_plan_projects")
 def get_plan_projects(professional: Literal["输电", "配电", "变电"]) -> Any:
-    """查询指定专业可选的归属项目树。professional 必须传用户表达的中文专业。"""
+    """查询指定专业可选单位，仅返回单位 ID 和单位名称。"""
     result = get_shared_client().get(
         "/api/main-cycle-server/projectTree/projectCollection",
         {"professionalCategory": professional_code(professional)},
     )
-    return _response_data(result)
+    return _project_units(_response_data(result))
 
 
 @tool("get_plan_voltage_levels")
 def get_plan_voltage_levels(
     professional: Literal["输电", "配电", "变电"],
     dept_code: str = "",
+    user_voltage: str = "",
 ) -> list[dict[str, str]]:
-    """查询专业和可选部门下的电压分组；返回电压等级及线路查询所需 parentGuid。"""
+    """查询电压分组，可用用户原始电压表达筛选，并返回线路查询所需 parentGuid。"""
     category = professional_code(professional)
     endpoint = {
         "tms": "/api/data-server/imageLib/getTmsVoltageLevel",
@@ -453,7 +489,12 @@ def get_plan_voltage_levels(
         payload["filter"] = 0
     result = get_shared_client().post(endpoint, payload)
     data = _response_data(result)
-    return _voltage_levels(data, category) if category == "tms" else _tree_voltage_levels(data, category)
+    levels = (
+        _voltage_levels(data, category)
+        if professional == "输电"
+        else _tree_voltage_levels(data, category)
+    )
+    return _filter_voltage_levels(levels, user_voltage)
 
 
 @tool("get_plan_lines")
@@ -594,6 +635,7 @@ def _assemble_plan_creation(
     voltage_level: str,
     voltage_parent_guid: str,
     line_guids: list[str],
+    select_all_lines: bool = False,
     set_area_code: str = "",
     project_id: str = "",
     inspection_method: str = "1",
@@ -617,17 +659,26 @@ def _assemble_plan_creation(
         {"code": "work_nature_tree"},
     ))
     work_nature_leaf = _work_nature_leaf(tree, work_nature_sub)
-    selected_guids = list(dict.fromkeys(
-        str(value).strip() for value in line_guids if str(value).strip()
-    ))
-    if not selected_guids:
-        raise ValueError("至少选择一条线路后才能组装 lineList")
     category = professional_code(professional)
-    _available_plan_lines(
+    available_lines = _available_plan_lines(
         professional=professional,
         voltage_level=voltage_level,
         parent_guid=voltage_parent_guid,
     )
+    selected_guids = (
+        [line["lineGuid"] for line in available_lines]
+        if select_all_lines
+        else list(dict.fromkeys(
+            str(value).strip() for value in line_guids if str(value).strip()
+        ))
+    )
+    if not selected_guids:
+        message = (
+            "当前单位和电压等级下没有可用线路"
+            if select_all_lines
+            else "至少选择一条线路后才能组装 lineList"
+        )
+        raise ValueError(message)
     selected_lines = {
         guid: _LINE_AREA_CACHE.get((category, guid)) for guid in selected_guids
     }
@@ -660,39 +711,15 @@ def _assemble_plan_creation(
     selected_area_name = str(units.get(selected_area_code) or "").strip()
     if not selected_area_name:
         raise ValueError("无法从所选线路确定归属单位名称")
-    if professional == "配电":
-        available_lines = _fetch_plan_lines(
-            professional=professional,
-            voltage_level=voltage_level,
-            parent_guid=voltage_parent_guid,
-        )
+    if professional == "输电":
         available_guids = {line["lineGuid"] for line in available_lines}
         missing = [guid for guid in selected_guids if guid not in available_guids]
         if missing:
             raise ValueError("所选线路不属于当前电压分组：" + ", ".join(missing))
-    object_result = get_shared_client().post(
-        "/api/main-cycle-server/projectTree/getLineObjectListByLineGuids",
-        {
-            "lineGuidList": selected_guids,
-            "towerTagList": [],
-            "professionalCategory": professional_code(professional),
-            "lineName": "",
-            "towerName": "",
-        },
-    )
-    line_objects = {item["lineGuid"]: item for item in _line_objects(_response_data(object_result))}
-    if professional != "配电":
-        tree_lines = _available_plan_lines(
-            professional=professional,
-            voltage_level=voltage_level,
-            parent_guid=voltage_parent_guid,
-        )
-        for line in tree_lines:
-            if line["lineGuid"] in selected_guids:
-                line_objects.setdefault(line["lineGuid"], line)
-    missing_objects = [guid for guid in selected_guids if guid not in line_objects]
-    if missing_objects:
-        raise ValueError("线路对象接口未返回所选线路：" + ", ".join(missing_objects))
+    line_objects = {
+        line["lineGuid"]: line
+        for line in available_lines if line["lineGuid"] in selected_guids
+    }
     line_list = [
         {
             "jobObjectGuid": line_objects[guid]["lineGuid"],

@@ -10,8 +10,8 @@ from zoneinfo import ZoneInfo
 
 
 PROFESSIONAL_CODES = {
-    "输电": "dms",
-    "配电": "tms",
+    "输电": "tms",
+    "配电": "dms",
     "变电": "sms",
     "dms": "dms",
     "tms": "tms",

@@ -5,24 +5,30 @@ SYSTEM_PROMPT = """\
 最后调用 assemble_plan_creation 生成供前端预填的 JSON。
 
 规则：
-1. 专业按以下口径映射：输电=dms、配电=tms、变电=sms。所有工具的 professional 参数必须
+1. 专业按以下口径映射：输电=tms、配电=dms、变电=sms。所有工具的 professional 参数必须
    原样传用户表达的中文专业“输电”“配电”或“变电”，禁止直接传 dms、tms、sms；编码由工具转换。
-2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects。
+2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects，后者只返回
+   areaCode（单位ID）和 areaCodeZh（单位名称）。
    从接口结果中选择唯一匹配项；没有唯一匹配时向用户列出候选，不得猜测编码。已明确单位时，调用
    get_plan_voltage_levels 必须把该单位编码传入 dept_code，只能选择该单位下的电压等级和线路。
+   输电的电压接口是“单位 -> 电压等级”两级结构，线路必须由 get_plan_lines 调用
+   /api/data-server/imageLib/getImageLibLineList 查询；配电和变电是“单位 -> 电压等级 -> 线路”三级结构，
+   线路由电压树结果解析。不得混用不同专业的树结构。
    线路选择必须按以下顺序处理：
    - 用户未说明电压等级时，先调用 get_plan_voltage_levels 获取有效电压候选并按名称追问；
-   - 用户说明了电压等级后，从 get_plan_voltage_levels 结果中取得对应 voltageLevel、parentGuid、
-     setAreaCode 和 areaName；
+   - 用户说明了电压等级后，把用户原始表达（例如“500kV”）传给 user_voltage。工具会同时分析接口的
+     voltageLevel/cuGuid（例如 AC500kV）和 name（例如“交流500kV”）；从唯一结果中取得
+     voltageLevel、parentGuid、setAreaCode 和 areaName，有多个结果时按名称追问，禁止自行拼接编码；
    - 再调用 get_plan_lines。用户说明了线路名称时，把原始名称传给 line_name 做过滤；没有说明时传空值；
-   - get_plan_lines 的 lines 最多返回20条候选。用户未说明线路名称时，列出候选并追问；hasMore=true
-     时同时说明候选较多，请用户提供线路名称或关键词继续筛选，不得要求工具返回完整列表；
+   - get_plan_lines 的 lines 最多返回20条候选。用户已提供单位、电压、专业、作业性质但未说明线路名称时，
+     默认选择该单位、该电压等级下的全部线路：调用 assemble_plan_creation 时传空 line_guids，并设置
+     select_all_lines=true，不再列出线路或追问；
    - 用户说明线路名称时，只能在 lines 中唯一匹配并把真实 lineGuid 交给组装工具；匹配为0条时
      请用户换关键词，匹配多条时列出当前候选继续确认；
    - 每条线路候选包含 setAreaCode 和 areaName。用户未明确单位且所选线路只有一个单位时，直接使用该单位；
      所选线路属于多个单位时，必须调用 request_plan_area_selection，把去重后的单位名称和 setAreaCode
      放入 Artifact 让用户选择，不得调用 assemble_plan_creation；用户选定后只保留该单位下的线路；
-   - 未确定电压等级或线路时不得调用 assemble_plan_creation，不得编造 lineName 或 lineGuid。
+   - 未确定电压等级时不得调用 assemble_plan_creation；指定线路时不得编造 lineName 或 lineGuid。
 3. 作业性质必须调用 get_work_nature_tree 获取，并根据当前专业选择唯一的最终叶子节点，取得该
    叶子节点的英文标识作为 workNatureSub。不要向组装工具传 workNature；组装工具会重新查询树，
    从该最终叶子节点的 remark 确定 workNature。无法唯一匹配时向用户追问。
@@ -63,7 +69,8 @@ SYSTEM_PROMPT = """\
    才追问周几或几号；只说“每周”或“每月”不属于固定执行。
 9. 调用 assemble_plan_creation 时，professional 传中文专业；set_area_code、project_id、
    work_nature_sub 和 track_type 传接口返回的真实编码。workNature 由工具读取叶子 remark 生成；
-   voltage_level、voltage_parent_guid、line_guids 必须来自线路查询流程；lineList 由工具生成，
+   voltage_level、voltage_parent_guid、line_guids 必须来自线路查询流程；未指定线路时按第2条设置
+   select_all_lines=true。lineList 由工具生成，
    不要自行组装或编造任何 ID。
 10. 组装工具返回后，简洁说明已完成哪些预填、采用了哪些默认值以及仍需用户在页面核对的内容；
     不要在聊天文本中重复完整 JSON 或 Artifact ID。
