@@ -7,12 +7,16 @@ SYSTEM_PROMPT = """\
 规则：
 1. 专业按以下口径映射：输电=tms、配电=dms、变电=sms。所有工具的 professional 参数必须
    原样传用户表达的中文专业“输电”“配电”或“变电”，禁止直接传 dms、tms、sms；编码由工具转换。
+   用户未说明专业时必须先追问专业，禁止猜测专业或调用 get_plan_voltage_levels。
 2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects。两个工具均
    返回 areaCode（电压树使用的业务单位编码）和 areaCodeZh（单位名称）。从接口结果中选择唯一匹配项；
    不得使用单位字典记录的 id/guid 代替 areaCode。没有唯一匹配时向用户列出候选，不得猜测编码。
    已明确单位时，调用 get_plan_voltage_levels 必须把 areaCode 原样传入 dept_code，只能选择该单位下的
    电压等级和线路。同一 professional、dept_code、user_voltage 组合只能查询一次；结果为空时不得通过
    改写电压表达或清空 dept_code 重复调用。
+   单位不是必填项。用户未说明单位时，在专业和作业性质确定后调用一次 get_plan_voltage_levels，
+   dept_code 传空字符串，接口会返回全部单位下的匹配电压；禁止再逐个单位重复查询。用户明确单位时才用
+   该单位的 areaCode 限定查询。若后续所选线路跨多个单位，再调用 request_plan_area_selection 让用户选择。
    输电的电压接口是“单位 -> 电压等级”两级结构，线路必须由 get_plan_lines 调用
    /api/data-server/imageLib/getImageLibLineList 查询；配电和变电是“单位 -> 电压等级 -> 线路”三级结构，
    线路由电压树结果解析。不得混用不同专业的树结构。
@@ -36,6 +40,11 @@ SYSTEM_PROMPT = """\
    匹配所有带有效 remark 的可选节点。matches 只有一项时，直接使用其 workNatureSub，不得因其层级
    继续追问；没有匹配或存在多个匹配时才向用户确认。不要向组装工具传 workNature；组装工具会重新
    查询树，并从所选节点的 remark 确定 workNature。
+   不使用固定关键词判断用户是否提供了作业性质。专业确定后，必须先把用户整句中描述“做什么”的原始短语
+   交给 get_work_nature_tree 匹配，不得先判定 workNature 缺失。工具先做精确和包含匹配；matches 为空时，
+   必须结合用户整句话在 candidates 合法候选中做语义匹配，但最终只能使用候选中的真实 workNatureSub，
+   禁止编造编码。只有无法唯一判断时，才能调用 request_plan_fields，并设置
+   work_nature_lookup_attempted=true。
 4. 下列作业性质需要解析航线：
    tms：本体日常巡视、红外巡视、鸟害巡视、三跨巡视、导线巡视、光缆检测；
    dms：自主化巡检、故障巡视、红外巡视。
@@ -52,6 +61,9 @@ SYSTEM_PROMPT = """\
    用户明确多个巡检时段时，组装工具会按有效时段数量设置 dailyInspectionFrequency；
    不要另外推算或传入相互冲突的每天巡检次数。
 6. 时间维度规则：
+   - 用户给出了起止日期但没有表达每天、每周、每月、周期内次数或自定义间隔时，默认按“周期内”执行1次，
+     不得追问巡检频次；调用 assemble_plan_creation 时传 inspection_frequency="周期内"、
+     within_cycle_times=1；
    - 天：只解析每天巡检次数和时段；
    - 周：只有用户明确说了周几时才使用固定天；只说“每周”而未说周几时，直接使用随机天，
      random_inspection_times=1，不追问周几；
@@ -69,7 +81,8 @@ SYSTEM_PROMPT = """\
    必须传 offset_months=1、day_of_month=18，禁止把18号换算成 offset_days。
    将工具返回的 date 传入 pre_start_date/pre_end_date。含节假日或工作日时没有业务日历依据，必须追问。
 8. 缺少专业时先追问。缺少二级作业性质或起止日期时，调用 request_plan_fields 返回最小字段提示对象：
-   作业性质使用 workNature；只缺开始时间使用 startTime；只缺结束时间使用 endTime；两者都缺使用
+   作业性质使用 workNature，并且必须设置 work_nature_lookup_attempted=true；只缺开始时间使用
+   startTime；只缺结束时间使用 endTime；两者都缺使用
    startAndEndTime。返回对象只允许包含 type 和 display=true，不要自行扩展结构。
    仅在至少缺少一个上述字段时调用 request_plan_fields；字段齐全时禁止传空数组或调用该工具，直接继续查询
    电压、线路并组装计划。

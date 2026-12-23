@@ -218,14 +218,30 @@ def _work_nature_matches(
     professional: str,
     work_nature_name: str,
 ) -> list[dict[str, str]]:
-    category = professional_code(professional)
     query = re.sub(r"\s+", "", str(work_nature_name or "")).casefold()
+    candidates = _work_nature_candidates(value, professional)
+    exact = [
+        item for item in candidates
+        if re.sub(r"\s+", "", item["name"]).casefold() == query
+    ]
+    partial = [
+        item for item in candidates
+        if query in re.sub(r"\s+", "", item["name"]).casefold()
+        or re.sub(r"\s+", "", item["name"]).casefold() in query
+    ]
+    return exact or partial
+
+
+def _work_nature_candidates(
+    value: Any,
+    professional: str,
+) -> list[dict[str, str]]:
+    category = professional_code(professional)
     roots = [
         item for item in _plan_work_nature_tree(value)
         if str(item.get("dictKey") or "").strip() == category
     ]
-    exact: list[dict[str, str]] = []
-    partial: list[dict[str, str]] = []
+    candidates: list[dict[str, str]] = []
 
     def visit(item: Any, path: list[str]) -> None:
         if not isinstance(item, dict):
@@ -234,18 +250,13 @@ def _work_nature_matches(
         key = str(item.get("dictKey") or "").strip()
         remark = str(item.get("remark") or "").strip()
         current_path = [*path, name] if name else path
-        normalized_name = re.sub(r"\s+", "", name).casefold()
-        if query and key and name and remark:
-            candidate = {
+        if key and name and remark:
+            candidates.append({
                 "workNatureSub": key,
                 "name": name,
                 "workNature": remark,
                 "path": " - ".join(current_path),
-            }
-            if normalized_name == query:
-                exact.append(candidate)
-            elif query in normalized_name or normalized_name in query:
-                partial.append(candidate)
+            })
         for field in _TREE_CHILD_FIELDS:
             children = item.get(field)
             if isinstance(children, list):
@@ -255,7 +266,7 @@ def _work_nature_matches(
 
     for root in roots:
         visit(root, [])
-    return exact or partial
+    return candidates
 
 
 def _plan_frequency_name(result: dict[str, Any]) -> str:
@@ -545,6 +556,7 @@ def get_plan_voltage_levels(
     user_voltage: str = "",
 ) -> list[dict[str, str]]:
     """查询电压分组，可用用户原始电压表达筛选，并返回线路查询所需 parentGuid。"""
+    normalized_dept_code = str(dept_code or "").strip()
     category = professional_code(professional)
     endpoint = {
         "tms": "/api/data-server/imageLib/getTmsVoltageLevel",
@@ -552,7 +564,7 @@ def get_plan_voltage_levels(
         "sms": "/api/data-server/imageLib/getSmsTree",
     }[category]
     payload = {
-        "deptCode": str(dept_code or "").strip(),
+        "deptCode": normalized_dept_code,
         "professionalCategory": category,
         "towerTag": "",
     }
@@ -602,7 +614,13 @@ def get_work_nature_tree(
     data = _response_data(result)
     if professional and str(work_nature_name or "").strip():
         matches = _work_nature_matches(data, professional, work_nature_name)
-        return {"matches": matches, "totalMatches": len(matches)}
+        response: dict[str, Any] = {
+            "matches": matches,
+            "totalMatches": len(matches),
+        }
+        if not matches:
+            response["candidates"] = _work_nature_candidates(data, professional)
+        return response
     return _plan_work_nature_tree(data)
 
 
@@ -654,12 +672,17 @@ def get_selectable_route_types(
 
 
 @tool("request_plan_fields")
-def _request_plan_fields(fields: list[str]) -> list[dict[str, Any]]:
+def _request_plan_fields(
+    fields: list[str],
+    work_nature_lookup_attempted: bool = False,
+) -> list[dict[str, Any]]:
     """返回前端所需的最小字段提示对象。"""
     allowed = {"workNature", "startTime", "endTime", "startAndEndTime"}
     result = []
     for field in fields:
         name = str(field or "").strip()
+        if name == "workNature" and not work_nature_lookup_attempted:
+            continue
         if name in allowed and {"type": name, "display": True} not in result:
             result.append({"type": name, "display": True})
     return result
@@ -683,8 +706,14 @@ def _request_plan_area_selection(units: list[dict[str, str]]) -> list[dict[str, 
     """返回跨单位线路选择时供前端展示的单位候选。"""
     result: list[dict[str, str]] = []
     for unit in units:
-        code = str(unit.get("setAreaCode") or unit.get("guid") or "").strip()
-        name = str(unit.get("name") or unit.get("areaName") or "").strip()
+        code = str(
+            unit.get("setAreaCode") or unit.get("areaCode")
+            or unit.get("guid") or ""
+        ).strip()
+        name = str(
+            unit.get("name") or unit.get("areaName")
+            or unit.get("areaCodeZh") or ""
+        ).strip()
         candidate = {"setAreaCode": code, "name": name}
         if code and name and candidate not in result:
             result.append(candidate)
@@ -710,10 +739,10 @@ def _assemble_plan_creation(
     work_nature_sub: str,
     pre_start_date: str,
     pre_end_date: str,
-    inspection_frequency: str,
     voltage_level: str,
     voltage_parent_guid: str,
     line_guids: list[str],
+    inspection_frequency: str = "周期内",
     select_all_lines: bool = False,
     set_area_code: str = "",
     project_id: str = "",
@@ -867,6 +896,11 @@ calculate_plan_calendar_date = with_progress(
 get_plan_voltage_levels = with_progress(
     get_plan_voltage_levels,
     title="查询电压等级",
+    summary=lambda args: " / ".join(filter(None, [
+        str(args.get("professional") or "").strip(),
+        str(args.get("dept_code") or "").strip(),
+        str(args.get("user_voltage") or "").strip(),
+    ])),
 )
 get_plan_lines = with_progress(
     get_plan_lines,

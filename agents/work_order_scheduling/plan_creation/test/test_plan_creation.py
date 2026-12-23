@@ -29,6 +29,7 @@ from agents.work_order_scheduling.plan_creation.tools import (
     _AREA_CACHE,
     _plan_work_nature_tree,
     _plan_frequency_name,
+    _work_nature_candidates,
     _work_nature_matches,
 )
 
@@ -316,6 +317,14 @@ class TestPlanAssembly(unittest.TestCase):
     def test_cycle_defaults_to_once(self):
         result = assemble_plan(**BASE_INPUT, inspection_frequency="周期内")
         self.assertEqual(result["withinCycleTimes"], "1")
+
+    def test_assemble_tool_defaults_missing_frequency_to_once_per_cycle(self):
+        schema = assemble_plan_creation.args_schema.model_json_schema()
+        self.assertNotIn("inspection_frequency", schema.get("required", []))
+        self.assertEqual(
+            schema["properties"]["inspection_frequency"]["default"],
+            "周期内",
+        )
 
     def test_cycle_uses_explicit_execution_count(self):
         result = assemble_plan(
@@ -803,6 +812,30 @@ class TestPlanLookupTools(unittest.TestCase):
             }],
         )
 
+    def test_work_nature_candidates_support_semantic_fallback(self):
+        tree = [{
+            "dictKey": "dms",
+            "dictValue": "配电",
+            "children": [{
+                "dictKey": "d-skxs",
+                "dictValue": "三跨巡视",
+                "remark": "1",
+            }],
+        }]
+        self.assertEqual(
+            _work_nature_matches(tree, "配电", "检查重要跨越设施"),
+            [],
+        )
+        self.assertEqual(
+            _work_nature_candidates(tree, "配电"),
+            [{
+                "workNatureSub": "d-skxs",
+                "name": "三跨巡视",
+                "workNature": "1",
+                "path": "配电 - 三跨巡视",
+            }],
+        )
+
     def test_work_nature_tree_keeps_only_supported_professional_roots(self):
         tree = [
             {"dictKey": "tms", "dictValue": "输电"},
@@ -852,6 +885,25 @@ class TestPlanLookupTools(unittest.TestCase):
             }],
             "totalMatches": 1,
         })
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_work_nature_tool_returns_candidates_when_text_does_not_match(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": [{
+            "dictKey": "dms",
+            "dictValue": "配电",
+            "children": [{
+                "dictKey": "d-skxs",
+                "dictValue": "三跨巡视",
+                "remark": "1",
+            }],
+        }]}
+        result = get_work_nature_tree.invoke({
+            "professional": "配电",
+            "work_nature_name": "检查重要跨越设施",
+        })
+        self.assertEqual(result["matches"], [])
+        self.assertEqual(result["totalMatches"], 0)
+        self.assertEqual(result["candidates"][0]["workNatureSub"], "d-skxs")
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_voltage_levels_only_include_children_of_expandable_groups(self, get_client):
@@ -924,17 +976,20 @@ class TestPlanLookupTools(unittest.TestCase):
         get_client.return_value.post.return_value = {"code": 200, "data": TREE_RESPONSE}
         cases = [
             ("配电", "/api/data-server/imageLib/getDmsTree", {
-                "deptCode": "", "professionalCategory": "dms", "towerTag": "",
+                "deptCode": "100112102106", "professionalCategory": "dms", "towerTag": "",
             }),
             ("变电", "/api/data-server/imageLib/getSmsTree", {
-                "deptCode": "", "professionalCategory": "sms", "towerTag": "", "filter": 0,
+                "deptCode": "100112102106", "professionalCategory": "sms", "towerTag": "", "filter": 0,
             }),
         ]
         for professional, endpoint, payload in cases:
             with self.subTest(professional=professional):
                 _TREE_LINE_CACHE.clear()
                 get_client.return_value.post.reset_mock()
-                levels = get_plan_voltage_levels.invoke({"professional": professional})
+                levels = get_plan_voltage_levels.invoke({
+                    "professional": professional,
+                    "dept_code": "100112102106",
+                })
                 self.assertEqual(levels, [{
                     "name": "交流35kV",
                     "voltageLevel": "AC35kV",
@@ -1169,7 +1224,10 @@ class TestPlanLookupTools(unittest.TestCase):
         )
 
     def test_plan_field_request_normalizes_select_and_date_fields(self):
-        result = _request_plan_fields.invoke({"fields": ["workNature", "startAndEndTime"]})
+        result = _request_plan_fields.invoke({
+            "fields": ["workNature", "startAndEndTime"],
+            "work_nature_lookup_attempted": True,
+        })
         self.assertEqual(result, [
             {"type": "workNature", "display": True},
             {"type": "startAndEndTime", "display": True},
@@ -1179,6 +1237,19 @@ class TestPlanLookupTools(unittest.TestCase):
         self.assertEqual(_request_plan_fields.invoke({"fields": []}), [])
         self.assertEqual(
             _request_plan_fields.invoke({"fields": ["unknown"]}), [],
+        )
+
+    def test_work_nature_field_requires_lookup_attempt(self):
+        self.assertEqual(
+            _request_plan_fields.invoke({"fields": ["workNature"]}),
+            [],
+        )
+        self.assertEqual(
+            _request_plan_fields.invoke({
+                "fields": ["workNature"],
+                "work_nature_lookup_attempted": True,
+            }),
+            [{"type": "workNature", "display": True}],
         )
 
     def test_plan_area_selection_normalizes_units(self):
@@ -1206,6 +1277,39 @@ class TestPlanLookupTools(unittest.TestCase):
         delivered = materialize_artifact_delivery(store, "area-thread", run_id)
         self.assertEqual(delivered[0][0].type, "plan_creation_fields")
         self.assertEqual(delivered[0][1], result)
+
+    def test_plan_area_selection_accepts_project_collection_units(self):
+        result = _request_plan_area_selection.invoke({"units": [{
+            "areaCode": "100112102106",
+            "areaCodeZh": "HLFWZX",
+        }]})
+        self.assertEqual(result, [{
+            "type": "setAreaCode",
+            "display": True,
+            "units": [{"setAreaCode": "100112102106", "name": "HLFWZX"}],
+        }])
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_voltage_lookup_allows_missing_unit(self, get_client):
+        get_client.return_value.post.return_value = {"code": 200, "data": []}
+        self.assertEqual(get_plan_voltage_levels.invoke({
+            "professional": "输电",
+            "user_voltage": "220kV",
+        }), [])
+        get_client.return_value.post.assert_called_once_with(
+            "/api/data-server/imageLib/getTmsVoltageLevel",
+            {"deptCode": "", "professionalCategory": "tms", "towerTag": ""},
+        )
+
+    def test_voltage_progress_identifies_query_conditions(self):
+        summary = (get_plan_voltage_levels.metadata or {})[
+            "axis_progress_summary"
+        ]
+        self.assertEqual(summary({
+            "professional": "输电",
+            "dept_code": "100112102106",
+            "user_voltage": "220kV",
+        }), "输电 / 100112102106 / 220kV")
 
 
 if __name__ == "__main__":
