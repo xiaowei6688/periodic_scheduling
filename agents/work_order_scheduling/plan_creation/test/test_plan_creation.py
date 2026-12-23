@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize_artifact_delivery
 from core.registry import AgentRegistry
+from agents.work_order_scheduling.plan_creation.prompts import SYSTEM_PROMPT
 from agents.work_order_scheduling.plan_creation.service import assemble_plan, calculate_plan_date
 from agents.work_order_scheduling.plan_creation.tools import (
     TOOLS,
@@ -1237,6 +1238,35 @@ class TestPlanLookupTools(unittest.TestCase):
             {"type": "workNature", "display": True},
             {"type": "startAndEndTime", "display": True},
         ])
+
+    def test_plan_field_request_delivers_frontend_artifact(self):
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("missing-fields-thread")
+        tool = bind_artifact_store(request_plan_fields, store, "plan_creation")
+
+        tool.invoke({
+            "fields": ["workNature", "startAndEndTime"],
+            "work_nature_lookup_attempted": True,
+        }, config={"configurable": {
+            "thread_id": "missing-fields-thread",
+            "artifact_run_id": run_id,
+        }})
+
+        delivered = materialize_artifact_delivery(
+            store, "missing-fields-thread", run_id,
+        )
+        self.assertEqual(delivered[0][0].type, "plan_creation_fields")
+        self.assertEqual(delivered[0][1], [
+            {"type": "workNature", "display": True},
+            {"type": "startAndEndTime", "display": True},
+        ])
+
+    def test_prompt_requires_field_artifact_before_text_clarification(self):
+        self.assertIn("禁止只用聊天文字要求用户补充", SYSTEM_PROMPT)
+        self.assertIn(
+            "fields 必须同时包含 workNature 和 startAndEndTime",
+            SYSTEM_PROMPT,
+        )
 
     def test_empty_plan_field_request_is_safe(self):
         self.assertEqual(_request_plan_fields.invoke({"fields": []}), [])

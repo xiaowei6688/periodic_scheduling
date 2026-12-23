@@ -705,7 +705,7 @@ def _request_plan_fields(
     fields: list[str],
     work_nature_lookup_attempted: bool = False,
 ) -> list[dict[str, Any]]:
-    """返回前端所需的最小字段提示对象。"""
+    """缺少作业性质或起止时间时必须调用；生成前端补充组件，禁止仅用文字追问。"""
     allowed = {"workNature", "startTime", "endTime", "startAndEndTime"}
     result = []
     for field in fields:
