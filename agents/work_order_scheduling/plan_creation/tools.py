@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Literal
 
 from langchain_core.tools import tool
@@ -31,6 +32,10 @@ _PLAN_PROFESSIONAL_KEYS = {"dms", "tms", "sms"}
 _TREE_LINE_CACHE: dict[tuple[str, str, str], list[dict[str, str]]] = {}
 _AREA_CACHE: dict[tuple[str, str, str], dict[str, str]] = {}
 _LINE_AREA_CACHE: dict[tuple[str, str], dict[str, str]] = {}
+_VOLTAGE_LEVEL_CACHE: dict[
+    tuple[str, str, str], tuple[float, dict[str, Any]]
+] = {}
+_VOLTAGE_LEVEL_CACHE_SECONDS = 30.0
 
 
 def _response_data(result: dict[str, Any]) -> Any:
@@ -554,10 +559,19 @@ def get_plan_voltage_levels(
     professional: Literal["输电", "配电", "变电"],
     dept_code: str = "",
     user_voltage: str = "",
-) -> list[dict[str, str]]:
-    """查询电压分组，可用用户原始电压表达筛选，并返回线路查询所需 parentGuid。"""
+) -> dict[str, Any]:
+    """查询电压分组。status=no_match 表示本查询已完成且相同参数不得重试。"""
     normalized_dept_code = str(dept_code or "").strip()
     category = professional_code(professional)
+    normalized_voltage = str(user_voltage or "").strip().casefold()
+    cache_key = (category, normalized_dept_code, normalized_voltage)
+    cached = _VOLTAGE_LEVEL_CACHE.get(cache_key)
+    now = time.monotonic()
+    if cached is not None and now - cached[0] <= _VOLTAGE_LEVEL_CACHE_SECONDS:
+        return {
+            **cached[1],
+            "levels": [dict(item) for item in cached[1]["levels"]],
+        }
     endpoint = {
         "tms": "/api/data-server/imageLib/getTmsVoltageLevel",
         "dms": "/api/data-server/imageLib/getDmsTree",
@@ -577,7 +591,22 @@ def get_plan_voltage_levels(
         if professional == "输电"
         else _tree_voltage_levels(data, category)
     )
-    return _filter_voltage_levels(levels, user_voltage)
+    filtered = _filter_voltage_levels(levels, user_voltage)
+    query_key = "|".join((category, normalized_dept_code or "*", normalized_voltage or "*"))
+    status = "matched" if filtered else "no_match"
+    result = {
+        "status": status,
+        "queryKey": query_key,
+        "levels": [dict(item) for item in filtered],
+        "retryAllowed": False,
+        "message": (
+            f"查询已完成，找到 {len(filtered)} 个匹配电压等级；请从 levels 继续处理。"
+            if filtered
+            else "查询已完成，但没有匹配的电压等级。相同 queryKey 不得再次调用本工具。"
+        ),
+    }
+    _VOLTAGE_LEVEL_CACHE[cache_key] = (now, result)
+    return result
 
 
 @tool("get_plan_lines")

@@ -25,6 +25,7 @@ from agents.work_order_scheduling.plan_creation.tools import (
     get_selectable_route_types,
     _work_nature_remark,
     _TREE_LINE_CACHE,
+    _VOLTAGE_LEVEL_CACHE,
     _LINE_AREA_CACHE,
     _AREA_CACHE,
     _plan_work_nature_tree,
@@ -116,6 +117,7 @@ def tree_response_for(lines, voltage_level="AC110kV", parent_guid="100112102106"
 class TestPlanAssembly(unittest.TestCase):
     def setUp(self):
         _TREE_LINE_CACHE.clear()
+        _VOLTAGE_LEVEL_CACHE.clear()
         _LINE_AREA_CACHE.clear()
         _AREA_CACHE.clear()
 
@@ -760,6 +762,7 @@ class TestPlanAssembly(unittest.TestCase):
 class TestPlanLookupTools(unittest.TestCase):
     def setUp(self):
         _TREE_LINE_CACHE.clear()
+        _VOLTAGE_LEVEL_CACHE.clear()
         _LINE_AREA_CACHE.clear()
         _AREA_CACHE.clear()
 
@@ -921,7 +924,9 @@ class TestPlanLookupTools(unittest.TestCase):
             "professional": "输电",
             "dept_code": "dept-1",
         })
-        self.assertEqual(result, [
+        self.assertEqual(result["status"], "matched")
+        self.assertFalse(result["retryAllowed"])
+        self.assertEqual(result["levels"], [
             {"name": "交流110kV", "voltageLevel": "AC110kV", "parentGuid": "dept-1", "setAreaCode": "dept-1", "areaName": ""},
             {"name": "交流500kV", "voltageLevel": "AC500kV", "parentGuid": "dept-1", "setAreaCode": "dept-1", "areaName": ""},
         ])
@@ -945,7 +950,7 @@ class TestPlanLookupTools(unittest.TestCase):
             "user_voltage": "500kV",
         })
         self.assertEqual(
-            [item["voltageLevel"] for item in result], ["AC500kV"],
+            [item["voltageLevel"] for item in result["levels"]], ["AC500kV"],
         )
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
@@ -990,7 +995,7 @@ class TestPlanLookupTools(unittest.TestCase):
                     "professional": professional,
                     "dept_code": "100112102106",
                 })
-                self.assertEqual(levels, [{
+                self.assertEqual(levels["levels"], [{
                     "name": "交流35kV",
                     "voltageLevel": "AC35kV",
                     "parentGuid": "100112102106",
@@ -1292,10 +1297,17 @@ class TestPlanLookupTools(unittest.TestCase):
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_voltage_lookup_allows_missing_unit(self, get_client):
         get_client.return_value.post.return_value = {"code": 200, "data": []}
-        self.assertEqual(get_plan_voltage_levels.invoke({
+        result = get_plan_voltage_levels.invoke({
             "professional": "输电",
             "user_voltage": "220kV",
-        }), [])
+        })
+        self.assertEqual(result, {
+            "status": "no_match",
+            "queryKey": "tms|*|220kv",
+            "levels": [],
+            "retryAllowed": False,
+            "message": "查询已完成，但没有匹配的电压等级。相同 queryKey 不得再次调用本工具。",
+        })
         get_client.return_value.post.assert_called_once_with(
             "/api/data-server/imageLib/getTmsVoltageLevel",
             {"deptCode": "", "professionalCategory": "tms", "towerTag": ""},
@@ -1310,6 +1322,30 @@ class TestPlanLookupTools(unittest.TestCase):
             "dept_code": "100112102106",
             "user_voltage": "220kV",
         }), "输电 / 100112102106 / 220kV")
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_identical_voltage_lookup_reuses_short_lived_result(self, get_client):
+        get_client.return_value.post.return_value = {"code": 200, "data": [{
+            "hasChildren": True,
+            "guid": "100112102106",
+            "name": "HLFWZX",
+            "children": [{
+                "name": "交流220kV",
+                "cuGuid": "AC220kV",
+                "parentGuid": "100112102106",
+            }],
+        }]}
+        args = {
+            "professional": "输电",
+            "user_voltage": "220kV",
+        }
+        first = get_plan_voltage_levels.invoke(args)
+        second = get_plan_voltage_levels.invoke(args)
+        self.assertEqual(second, first)
+        self.assertEqual(first["status"], "matched")
+        self.assertEqual(first["queryKey"], "tms|*|220kv")
+        self.assertFalse(first["retryAllowed"])
+        get_client.return_value.post.assert_called_once()
 
 
 if __name__ == "__main__":
