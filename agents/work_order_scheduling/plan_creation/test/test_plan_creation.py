@@ -1377,6 +1377,21 @@ class TestPlanLookupTools(unittest.TestCase):
         self.assertFalse(first["retryAllowed"])
         get_client.return_value.post.assert_called_once()
 
+    @patch("agents.work_order_scheduling.plan_creation.tools.time.monotonic")
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_slow_voltage_lookup_cache_ttl_starts_after_response(
+        self, get_client, monotonic,
+    ):
+        monotonic.side_effect = [0.0, 140.0, 150.0]
+        get_client.return_value.post.return_value = {"code": 200, "data": []}
+        args = {"professional": "配电", "user_voltage": "35kV"}
+
+        first = get_plan_voltage_levels.invoke(args)
+        second = get_plan_voltage_levels.invoke(args)
+
+        self.assertEqual(second, first)
+        get_client.return_value.post.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

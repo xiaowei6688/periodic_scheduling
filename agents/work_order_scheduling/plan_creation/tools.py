@@ -605,7 +605,7 @@ def get_plan_voltage_levels(
             else "查询已完成，但没有匹配的电压等级。相同 queryKey 不得再次调用本工具。"
         ),
     }
-    _VOLTAGE_LEVEL_CACHE[cache_key] = (now, result)
+    _VOLTAGE_LEVEL_CACHE[cache_key] = (time.monotonic(), result)
     return result
 
 
