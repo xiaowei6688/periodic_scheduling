@@ -23,6 +23,7 @@ POST {MAIN_CYCLE_BASE}/api/main-cycle-server/workOrderInfo/getCycleOrderProjectP
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from dataclasses import dataclass, field
@@ -63,10 +64,12 @@ DATE_FMT = "%Y-%m-%d %H:%M:%S"
 
 
 def fetch_existing_orders(start_time: str, end_time: str, *, page_size: int = 500,
-                          max_pages: int = 500) -> list[dict]:
-    """按时间段拉取状态为 9 的旧机场工单，自动翻页。"""
-    collected: list[dict] = []
-    for page in range(1, max_pages + 1):
+                          max_pages: int = 500, max_workers: int = 4) -> list[dict]:
+    """按时间段拉取状态为 9 的旧机场工单，自动并发翻页。"""
+    if min(page_size, max_pages, max_workers) <= 0:
+        raise ValueError("page_size、max_pages 和 max_workers 必须大于 0")
+
+    def fetch_page(page: int) -> tuple[list[dict], bool, int | None]:
         body = {
             "startTime": start_time,
             "endTime": end_time,
@@ -78,11 +81,51 @@ def fetch_existing_orders(start_time: str, end_time: str, *, page_size: int = 50
         }
         payload = get_shared_client().post(API_PATH, body)
         rows, has_next = _extract_rows(payload)
+        return rows, has_next, _extract_page_count(payload)
+
+    first_rows, first_has_next, page_count = fetch_page(1)
+    logger.info("拉取旧工单 第1页 rows=%s total_pages=%s", len(first_rows), page_count)
+    if not first_has_next or not first_rows:
+        return first_rows
+
+    if page_count is not None:
+        if page_count > max_pages:
+            raise ApiError(
+                f"旧工单分页共 {page_count} 页，超过安全上限 {max_pages} 页")
+        with ThreadPoolExecutor(
+            max_workers=min(max_workers, page_count - 1),
+            thread_name_prefix="existing-orders",
+        ) as executor:
+            remaining = list(executor.map(fetch_page, range(2, page_count + 1)))
+        collected = list(first_rows)
+        for page, (rows, _has_next, _total_pages) in enumerate(remaining, start=2):
+            collected.extend(rows)
+            logger.info("拉取旧工单 第%s页 rows=%s 累计=%s", page, len(rows), len(collected))
+        return collected
+
+    collected = list(first_rows)
+    for page in range(2, max_pages + 1):
+        rows, has_next, _page_count = fetch_page(page)
         collected.extend(rows)
         logger.info("拉取旧工单 第%s页 rows=%s 累计=%s", page, len(rows), len(collected))
         if not has_next or not rows:
-            break
-    return collected
+            return collected
+    raise ApiError(f"旧工单分页超过安全上限 {max_pages} 页")
+
+
+def _extract_page_count(payload: dict) -> int | None:
+    """从常见分页响应中提取总页数；缺少元数据时返回 None。"""
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    pages = data.get("pages") or data.get("totalPages")
+    if pages is not None:
+        return int(pages)
+    total = data.get("total")
+    size = data.get("size")
+    if total is None or size is None or int(size) <= 0:
+        return None
+    return max(1, (int(total) + int(size) - 1) // int(size))
 
 
 def _extract_rows(payload: dict) -> tuple[list[dict], bool]:

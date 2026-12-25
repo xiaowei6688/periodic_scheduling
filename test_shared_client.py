@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +80,50 @@ class TestSharedClient(unittest.TestCase):
             "/api/main-cycle-server/workOrderInfo/getCycleOrderProjectPlanPage",
         )
         self.assertEqual(client.calls[0][0], rework_orders.API_PATH)
+
+    def test_existing_order_pages_are_fetched_concurrently_and_returned_in_order(self):
+        class Client:
+            def post(self, _path, body):
+                page = body["current"]
+                if page == 2:
+                    time.sleep(0.03)
+                return {
+                    "code": 200,
+                    "data": {
+                        "records": [{"workOrderGuid": str(page)}],
+                        "current": page,
+                        "size": 1,
+                        "pages": 4,
+                        "total": 4,
+                    },
+                }
+
+        with patch.object(rework_orders, "get_shared_client", return_value=Client()):
+            rows = rework_orders.fetch_existing_orders(
+                "2026-11-01", "2026-11-30", page_size=1, max_workers=3)
+
+        self.assertEqual(
+            [row["workOrderGuid"] for row in rows], ["1", "2", "3", "4"])
+
+    def test_existing_order_page_limit_fails_instead_of_truncating(self):
+        class Client:
+            def post(self, _path, body):
+                page = body["current"]
+                return {
+                    "code": 200,
+                    "data": {
+                        "records": [{"workOrderGuid": str(page)}],
+                        "current": page,
+                        "size": 1,
+                        "pages": 3,
+                        "total": 3,
+                    },
+                }
+
+        with patch.object(rework_orders, "get_shared_client", return_value=Client()):
+            with self.assertRaisesRegex(ApiError, "超过安全上限 2 页"):
+                rework_orders.fetch_existing_orders(
+                    "2026-11-01", "2026-11-30", page_size=1, max_pages=2)
 
 
 if __name__ == "__main__":
