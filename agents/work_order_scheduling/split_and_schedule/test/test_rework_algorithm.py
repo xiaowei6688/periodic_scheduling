@@ -11,6 +11,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from agents.work_order_scheduling.split_and_schedule.tools import rework_algorithm
 from agents.work_order_scheduling.split_and_schedule.tools.rework_algorithm import (
     Calendar,
     Scheduler,
@@ -319,6 +320,88 @@ class TestLayer456(unittest.TestCase):
         self.assertEqual(result.rework_steps, [])
         self.assertEqual(result.update_orders, [])
         self.assertEqual(len(result.force_proposals), 1)
+
+    def test_rust_engine_is_selected_and_called(self):
+        new, old, window = build_cbd_scenario()
+
+        def rust_delegate(sched, order, steps, search_budget):
+            return rework_algorithm._try_place(
+                sched, order, set(), steps, search_budget,
+            )
+
+        with (
+            patch.object(rework_algorithm, "REWORK_ENGINE", "rust"),
+            patch(
+                "agents.work_order_scheduling.split_and_schedule.tools."
+                "rust_rework.try_place_rust",
+                side_effect=rust_delegate,
+            ) as rust_call,
+        ):
+            result = rework(new, old, *window, enforce_quota=False)
+
+        rust_call.assert_called_once()
+        self.assertEqual(result.entry, "insert_rework")
+        self.assertEqual(
+            [step.moved_guid for step in result.rework_steps], ["B", "D"],
+        )
+
+    def test_missing_rust_library_falls_back_to_identical_python_result(self):
+        new, old, window = build_cbd_scenario()
+        expected = rework(new, old, *window, enforce_quota=False).to_dict()
+
+        with (
+            patch.object(rework_algorithm, "REWORK_ENGINE", "rust"),
+            patch(
+                "agents.work_order_scheduling.split_and_schedule.tools."
+                "rust_rework.try_place_rust",
+                side_effect=FileNotFoundError("missing test library"),
+            ),
+        ):
+            actual = rework(new, old, *window, enforce_quota=False).to_dict()
+
+        self.assertEqual(actual, expected)
+
+    def test_rust_exception_restores_calendar_before_python_fallback(self):
+        new, old, window = build_cbd_scenario()
+        expected = rework(new, old, *window, enforce_quota=False).to_dict()
+
+        def corrupt_then_fail(sched, order, steps, search_budget):
+            sched._cal_by_order(order).place(
+                "corrupt", "2026-12-10", [(0, 1)], 1,
+            )
+            steps.append(None)
+            search_budget.visited_branches = 99
+            raise RuntimeError("test failure after mutation")
+
+        with (
+            patch.object(rework_algorithm, "REWORK_ENGINE", "rust"),
+            patch(
+                "agents.work_order_scheduling.split_and_schedule.tools."
+                "rust_rework.try_place_rust",
+                side_effect=corrupt_then_fail,
+            ),
+        ):
+            actual = rework(new, old, *window, enforce_quota=False).to_dict()
+
+        self.assertEqual(actual, expected)
+
+    def test_shadow_mismatch_warns_and_keeps_python_result(self):
+        new, old, window = build_cbd_scenario()
+        expected = rework(new, old, *window, enforce_quota=False).to_dict()
+
+        with (
+            patch.object(rework_algorithm, "REWORK_ENGINE", "shadow"),
+            patch(
+                "agents.work_order_scheduling.split_and_schedule.tools."
+                "rust_rework.try_place_rust",
+                return_value=None,
+            ),
+            self.assertLogs(rework_algorithm.logger.name, level="WARNING") as logs,
+        ):
+            actual = rework(new, old, *window, enforce_quota=False).to_dict()
+
+        self.assertEqual(actual, expected)
+        self.assertTrue(any("Rust影子对照不一致" in line for line in logs.output))
 
     def test_total_search_deadline_moves_remaining_orders_to_force_insert(self):
         window = ("2026-12-01 00:00:00", "2026-12-03 23:59:59")

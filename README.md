@@ -207,6 +207,39 @@ python -m unittest discover -p "test_*.py" -v
 
 覆盖：拆单规则与守恒、客户真实数据回归、重排 8 层规则、统一入口冒烟、文档缺口专项。
 
+### Rust 链式重排实验引擎
+
+链式重排同时保留 Python 基准实现和可选 Rust 实现。默认仍运行 Python：
+
+| `SCHEDULE_REWORK_ENGINE` | 行为 |
+|---|---|
+| `python`（默认） | 只运行 Python，作为生产基准结果 |
+| `rust` | 运行 Rust；动态库缺失、ABI/输入错误或运行异常时恢复搜索前日历并自动回退 Python |
+| `shadow` | 从同一快照分别运行 Python 和 Rust，比较成功状态、最终日历和重排链；始终采用 Python 结果 |
+
+本地构建动态库：
+
+```bash
+cargo build --release --locked --manifest-path rust/scheduler_core/Cargo.toml
+```
+
+默认动态库路径为
+`rust/scheduler_core/target/release/libscheduler_core.dylib`（macOS）、
+`libscheduler_core.so`（Linux）或 `scheduler_core.dll`（Windows）。也可通过
+`SCHEDULE_RUST_LIBRARY` 指定绝对路径。Docker 镜像会在构建阶段编译并复制 Linux 动态库，
+但不会自动启用 Rust 引擎。
+
+完整递归链路正确性与性能基准：
+
+```bash
+PYTHONPATH=. python scripts/benchmark_rust_rework.py --iterations 20
+```
+
+基准会从相同初始日历分别执行 Python `_try_place` 与 Rust `try_place_rust`，覆盖短成功链、
+稠密无解图和深链，并严格比较结果、最终日历与重排步骤。输出还会拆分动态库加载、FFI
+数据准备、Rust 搜索和结果解码耗时。当前 ctypes 边界对小规模任务的固定成本明显，因此在
+真实生产数据完成 shadow 对照和性能验证前，不应把默认值改为 `rust`。
+
 ---
 
 ## 9. Docker 部署

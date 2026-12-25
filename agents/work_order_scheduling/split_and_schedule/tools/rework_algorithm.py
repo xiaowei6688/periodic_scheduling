@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -71,6 +72,7 @@ SMS_VISIBLE_START = schedule_settings.sms_visible_start
 REWORK_SEARCH_MAX_BRANCHES = schedule_settings.rework_search_max_branches
 REWORK_SEARCH_MAX_DEPTH = schedule_settings.rework_search_max_depth
 REWORK_SEARCH_MAX_SECONDS = schedule_settings.rework_search_max_seconds
+REWORK_ENGINE = os.getenv("SCHEDULE_REWORK_ENGINE", "python").strip().lower()
 
 # ---- 人工工单平台正式规则（FR08；口径确认前先用平台既有值）----
 MANUAL_ORDER_SOURCE = "5"
@@ -590,6 +592,66 @@ def _try_place(sched: Scheduler, order: dict, banned: set[str],
     return None
 
 
+def _try_place_with_engine(
+    sched: Scheduler,
+    order: dict,
+    steps: list[ReworkStep],
+    budget: ReworkSearchBudget,
+) -> Optional[bool]:
+    """Dispatch chain search with Python fallback and optional shadow comparison."""
+    if REWORK_ENGINE not in {"rust", "shadow"}:
+        return _try_place(sched, order, set(), steps, budget)
+    from .rust_rework import try_place_rust
+
+    if REWORK_ENGINE == "rust":
+        snapshot = sched.snapshot()
+        steps_len = len(steps)
+        try:
+            return try_place_rust(sched, order, steps, budget)
+        except Exception:
+            logger.exception("Rust链式搜索异常，自动回退Python")
+            sched.restore_snapshot(snapshot)
+            del steps[steps_len:]
+            budget.visited_branches = 0
+            budget.exhausted = False
+            return _try_place(sched, order, set(), steps, budget)
+
+    initial = sched.snapshot()
+    steps_len = len(steps)
+    python_budget = ReworkSearchBudget(
+        budget.max_branches, budget.max_depth, budget.deadline,
+    )
+    python_result = _try_place(sched, order, set(), steps, python_budget)
+    python_snapshot = sched.snapshot()
+    python_steps = list(steps[steps_len:])
+    sched.restore_snapshot(initial)
+    del steps[steps_len:]
+    rust_budget = ReworkSearchBudget(
+        budget.max_branches, budget.max_depth, budget.deadline,
+    )
+    try:
+        rust_result = try_place_rust(sched, order, steps, rust_budget)
+        rust_snapshot = sched.snapshot()
+        rust_steps = list(steps[steps_len:])
+        if (
+            rust_result != python_result
+            or rust_snapshot != python_snapshot
+            or rust_steps != python_steps
+        ):
+            logger.warning(
+                "Rust影子对照不一致，保留Python结果 python=%s rust=%s",
+                python_result, rust_result,
+            )
+    except Exception:
+        logger.exception("Rust影子对照异常，保留Python结果")
+    sched.restore_snapshot(python_snapshot)
+    del steps[steps_len:]
+    steps.extend(python_steps)
+    budget.visited_branches = python_budget.visited_branches
+    budget.exhausted = python_budget.exhausted
+    return python_result
+
+
 # ================================================================ L6 强插边界
 
 
@@ -917,7 +979,7 @@ def rework(new_orders: list[dict], old_orders: list[dict],
             order_cal = sched._cal_by_order(order)
             snapshot = order_cal.snapshot()
             steps_len = len(steps)
-            ok = _try_place(sched, order, set(), steps, budget)
+            ok = _try_place_with_engine(sched, order, steps, budget)
             if ok is None:
                 order_cal.restore_snapshot(snapshot)
                 del steps[steps_len:]
