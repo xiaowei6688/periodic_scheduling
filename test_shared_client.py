@@ -105,6 +105,55 @@ class TestSharedClient(unittest.TestCase):
         self.assertEqual(
             [row["workOrderGuid"] for row in rows], ["1", "2", "3", "4"])
 
+    def test_existing_order_page_retries_three_times_with_exponential_backoff(self):
+        class Client:
+            def __init__(self):
+                self.attempts = 0
+
+            def post(self, _path, body):
+                self.attempts += 1
+                if self.attempts <= 3:
+                    raise ApiError("timed out")
+                return {
+                    "code": 200,
+                    "data": {
+                        "records": [{"workOrderGuid": str(body["current"])}],
+                        "current": body["current"],
+                        "size": 1,
+                        "pages": 1,
+                        "total": 1,
+                    },
+                }
+
+        client = Client()
+        with patch.object(rework_orders, "get_shared_client", return_value=client):
+            with patch.object(rework_orders.time, "sleep") as sleep:
+                rows = rework_orders.fetch_existing_orders(
+                    "2026-11-01", "2026-11-30", page_size=1)
+
+        self.assertEqual(client.attempts, 4)
+        self.assertEqual(rows[0]["workOrderGuid"], "1")
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1.0, 2.0, 4.0])
+
+    def test_existing_order_page_raises_after_three_retries(self):
+        class Client:
+            def __init__(self):
+                self.attempts = 0
+
+            def post(self, _path, _body):
+                self.attempts += 1
+                raise ApiError("timed out")
+
+        client = Client()
+        with patch.object(rework_orders, "get_shared_client", return_value=client):
+            with patch.object(rework_orders.time, "sleep") as sleep:
+                with self.assertRaisesRegex(ApiError, "timed out"):
+                    rework_orders.fetch_existing_orders(
+                        "2026-11-01", "2026-11-30", page_size=1)
+
+        self.assertEqual(client.attempts, 4)
+        self.assertEqual(sleep.call_count, 3)
+
     def test_existing_order_page_limit_fails_instead_of_truncating(self):
         class Client:
             def post(self, _path, body):

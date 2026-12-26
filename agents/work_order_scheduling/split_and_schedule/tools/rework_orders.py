@@ -26,6 +26,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -64,10 +65,14 @@ DATE_FMT = "%Y-%m-%d %H:%M:%S"
 
 
 def fetch_existing_orders(start_time: str, end_time: str, *, page_size: int = 500,
-                          max_pages: int = 500, max_workers: int = 4) -> list[dict]:
+                          max_pages: int = 500, max_workers: int = 4,
+                          max_retries: int = 3,
+                          retry_backoff_seconds: float = 1.0) -> list[dict]:
     """按时间段拉取状态为 9 的旧机场工单，自动并发翻页。"""
     if min(page_size, max_pages, max_workers) <= 0:
         raise ValueError("page_size、max_pages 和 max_workers 必须大于 0")
+    if max_retries < 0 or retry_backoff_seconds < 0:
+        raise ValueError("max_retries 和 retry_backoff_seconds 不能小于 0")
 
     def fetch_page(page: int) -> tuple[list[dict], bool, int | None]:
         body = {
@@ -79,7 +84,20 @@ def fetch_existing_orders(start_time: str, end_time: str, *, page_size: int = 50
             "size": page_size,
             "extData": {},
         }
-        payload = get_shared_client().post(API_PATH, body)
+        for attempt in range(max_retries + 1):
+            try:
+                payload = get_shared_client().post(API_PATH, body)
+                break
+            except ApiError:
+                if attempt >= max_retries:
+                    logger.error("拉取旧工单失败 page=%s attempts=%s", page, attempt + 1)
+                    raise
+                delay = retry_backoff_seconds * (2 ** attempt)
+                logger.warning(
+                    "拉取旧工单重试 page=%s retry=%s/%s backoff=%.1fs",
+                    page, attempt + 1, max_retries, delay,
+                )
+                time.sleep(delay)
         rows, has_next = _extract_rows(payload)
         return rows, has_next, _extract_page_count(payload)
 
