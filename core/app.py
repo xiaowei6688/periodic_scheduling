@@ -648,6 +648,68 @@ class AgentRuntime:
         await self._record_paused_async(thread_id, tracker, sink)
         await self._flush_step_writes()
 
+    async def astream_direct_agent_steps(
+        self,
+        agent_name: str,
+        text: str,
+        *,
+        thread_id: str = "default",
+    ) -> AsyncGenerator[StreamItem, None]:
+        """直接进入指定 Agent，同时保留主图的步骤追踪和审批恢复能力。"""
+        if agent_name not in self.direct_agents:
+            raise ValueError(f"Agent「{agent_name}」不支持直接调用")
+
+        queue: asyncio.Queue[object] = asyncio.Queue()
+        sink = self._step_pipe(queue.put_nowait)
+        continuations = self._take_continuations(thread_id)
+        tracker = AsyncStepTracker(
+            sink,
+            agent_names=self.step_agent_names,
+            supervisor_name=self.settings.supervisor_name,
+            continuations=continuations,
+            thread_id=thread_id,
+            agent_display_names=self.agent_display_names,
+        )
+        config = self._run_config(thread_id)
+        self._attach_tracker(config, tracker)
+
+        async def run_graph() -> None:
+            try:
+                async for chunk in self.graph.astream(
+                    {
+                        "messages": [HumanMessage(
+                            content=text,
+                            additional_kwargs={"axis_direct_agent": agent_name},
+                        )],
+                    },
+                    config=config,
+                    stream_mode="messages",
+                ):
+                    await queue.put(("message", chunk))
+            finally:
+                await queue.put(("done", None))
+
+        task = asyncio.create_task(run_graph())
+        try:
+            while True:
+                item = await queue.get()
+                if isinstance(item, StepEvent):
+                    yield item
+                    continue
+                tag = item[0]  # type: ignore[index]
+                if tag == "done":
+                    break
+                yield item[1]  # type: ignore[index]
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+        await self._record_paused_async(thread_id, tracker, sink)
+        await self._flush_step_writes()
+
     async def _record_paused_async(
         self,
         thread_id: str,

@@ -45,7 +45,10 @@ class _Runtime:
         self.agent_display_names = {"split_and_schedule": "工单拆分与排班"}
         self.graph_messages = []
         self.direct_agent_requests = []
-        self.direct_agents = {"plan_creation": object()}
+        self.direct_agents = {
+            "plan_creation": object(),
+            "split_and_schedule": object(),
+        }
         self.agent_metadata = {"plan_creation": {
             "connection_instruction": "只欢迎，不调用工具",
             "connection_data": {"examples": PLAN_CREATION_EXAMPLES},
@@ -117,6 +120,11 @@ class _Runtime:
             "langgraph_node": agent_name,
         }
 
+    async def astream_direct_agent_steps(self, agent_name, message, *, thread_id):
+        self.direct_agent_requests.append((agent_name, message, thread_id))
+        async for item in self.astream_steps(message, thread_id=thread_id):
+            yield item
+
     async def aclose(self):
         pass
 
@@ -137,6 +145,11 @@ class TestScheduleWebSocket(unittest.TestCase):
             "type": "work_order_schedule",
         })
         self.assertEqual(schedule.type, "work_order_schedule")
+        direct_schedule = WorkOrderScheduleRequest.model_validate({
+            **common,
+            "type": "split_and_schedule",
+        })
+        self.assertEqual(direct_schedule.type, "split_and_schedule")
         with self.assertRaises(ValueError):
             WorkOrderScheduleRequest.model_validate({**common, "type": "plan_creation"})
 
@@ -333,8 +346,9 @@ class TestScheduleWebSocket(unittest.TestCase):
         self.assertEqual(len(artifact["data"]["planStrategyList"]), 2)
         self.assertEqual(runtime.artifact_store.list("schedule-1"), [])
         self.assertEqual(len(runtime.graph_messages), 1)
+        self.assertEqual(runtime.direct_agent_requests[0][0], "split_and_schedule")
         self.assertNotIn("planStrategyList", runtime.graph_messages[0])
-        self.assertIn("split_and_schedule", runtime.graph_messages[0])
+        self.assertNotIn("请将排班任务交给", runtime.graph_messages[0])
         self.assertIn("用户补充的业务上下文", runtime.graph_messages[0])
         self.assertIn("优先关注本次窗口内的机场作业冲突", runtime.graph_messages[0])
         request_id = re.search(r"请求编号 ([0-9a-f]+)", runtime.graph_messages[0]).group(1)
@@ -342,6 +356,30 @@ class TestScheduleWebSocket(unittest.TestCase):
             runtime.workflow_state_store.load("schedule-1", REQUEST_NAMESPACE, request_id)["payload"],
             payload,
         )
+
+    def test_split_and_schedule_type_calls_agent_directly(self):
+        runtime = _Runtime()
+        payload = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        with patch(
+            "agents.work_order_scheduling.split_and_schedule.tools."
+            "rework_orders.fetch_existing_orders",
+            return_value=[],
+        ):
+            with TestClient(create_app(runtime)) as client:
+                with client.websocket_connect("/v1/chat/ws") as ws:
+                    ws.send_json({
+                        "type": "split_and_schedule",
+                        "thread_id": "schedule-direct-1",
+                        "payload": payload,
+                    })
+                    while True:
+                        event = ws.receive_json()
+                        if event["type"] in {"done", "error"}:
+                            break
+
+        self.assertEqual(event["type"], "done")
+        self.assertEqual(runtime.direct_agent_requests[0][0], "split_and_schedule")
+        self.assertEqual(event["artifacts"][0]["type"], "scheduled_work_orders")
 
     def test_invalid_payload_returns_error_without_graph_dispatch(self):
         runtime = _Runtime()

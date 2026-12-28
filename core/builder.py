@@ -966,6 +966,19 @@ class GraphBuilder:
             )
         return {}
 
+    def _entry_next(self, state: AgentState) -> str:
+        """按最新用户消息上的内部标记决定是否绕过 supervisor。"""
+        messages = state.get("messages", [])
+        latest_human = next(
+            (message for message in reversed(messages) if isinstance(message, HumanMessage)),
+            None,
+        )
+        if latest_human is not None:
+            target = latest_human.additional_kwargs.get("axis_direct_agent")
+            if target in self._agent_names:
+                return str(target)
+        return "prepare"
+
     @staticmethod
     def _after_expert(state: AgentState) -> dict[str, Any]:
         """专家节点完成后的汇合点。
@@ -1040,8 +1053,12 @@ class GraphBuilder:
         for name, node in agents.items():
             g.add_node(name, node)
 
-        # 流程：START -> prepare -> supervisor
-        g.add_edge(START, "__prepare__")
+        # 普通请求先进入 prepare/supervisor；带内部直达标记的请求从入口进入目标 Agent。
+        g.add_conditional_edges(
+            START,
+            self._entry_next,
+            {"prepare": "__prepare__", **{name: name for name in agents}},
+        )
         g.add_edge("__prepare__", self.settings.supervisor_name)
         # supervisor 直接给出最终答案时结束；委派由 handoff 工具的 Command 接管
         g.add_edge(self.settings.supervisor_name, END)

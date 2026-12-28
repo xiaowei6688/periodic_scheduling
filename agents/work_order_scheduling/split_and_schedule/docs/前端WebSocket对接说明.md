@@ -10,7 +10,7 @@ WebSocket 地址：`/v1/chat/ws`。
 
 ```jsonc
 {
-  "type": "work_order_schedule",
+  "type": "split_and_schedule",
   "thread_id": "schedule-7d10d8e4",
   "payload": {
     "planSetInfo": {},
@@ -26,7 +26,7 @@ WebSocket 地址：`/v1/chat/ws`。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `type` | string | 是 | 固定为 `work_order_schedule` |
+| `type` | string | 是 | 推荐 `split_and_schedule`，直接进入工单拆分与排班 Agent；兼容旧值 `work_order_schedule` |
 | `thread_id` | string | 建议 | 前端生成的会话 ID；后续审批继续使用 |
 | `payload` | object | 是 | 完整计划报文 |
 | `payload.planSetInfo` | object | 是 | 计划集信息 |

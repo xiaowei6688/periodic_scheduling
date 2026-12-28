@@ -79,7 +79,7 @@ class ChatRequest(BaseModel):
 class WorkOrderScheduleRequest(ChatRequest):
     """前端一键排班的结构化 WebSocket 请求。"""
 
-    type: Literal["work_order_schedule"]
+    type: Literal["work_order_schedule", "split_and_schedule"]
     enforce_quota: bool = True
     skip_weekdays: list[int] | None = None
     holidays: list[str] | None = None
@@ -672,7 +672,10 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                     await websocket.send_json({"type": "error", "message": "请求格式错误，message 必须为非空字符串"})
                     continue
                 try:
-                    if isinstance(payload, dict) and payload.get("type") == "work_order_schedule":
+                    if (
+                        isinstance(payload, dict)
+                        and payload.get("type") in {"work_order_schedule", "split_and_schedule"}
+                    ):
                         from agents.work_order_scheduling.split_and_schedule.tools import (
                             REQUEST_NAMESPACE,
                             _check_payload,
@@ -686,8 +689,8 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                         context_note = (request.message or "").strip()
                         message = (
                             "请处理本次结构化工单排班请求。计划报文已保存在当前会话，"
-                            f"请求编号 {turn_id}。请将排班任务交给 split_and_schedule，"
-                            "由它调用 schedule_work_orders_from_request 并交付完整结果 Artifact。"
+                            f"请求编号 {turn_id}。请调用 schedule_work_orders_from_request "
+                            "并交付完整结果 Artifact。"
                         )
                         if context_note:
                             message += (
@@ -722,7 +725,11 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                             ))
                             with chat_runtime.execution_turn(turn_id):
                                 await send_run(
-                                    chat_runtime.astream_steps(message, thread_id=internal_id),
+                                    chat_runtime.astream_direct_agent_steps(
+                                        "split_and_schedule",
+                                        message,
+                                        thread_id=internal_id,
+                                    ),
                                     session_id,
                                     internal_id,
                                     turn_id,
