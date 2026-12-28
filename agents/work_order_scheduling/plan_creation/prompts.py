@@ -58,8 +58,11 @@ SYSTEM_PROMPT = """\
    dms：自主化巡检、故障巡视、红外巡视。
    调用 get_selectable_route_types，由工具同时查询航线树和可选 key，并按 key 返回明确名称。
    航线接口的 deviceType 与计划 speciality 是两套口径，由工具内部转换，禁止自行拼接或复用 speciality。
-   只能使用 routeTypes 中的航线。只有一个时直接选中；有多个且用户未指定时，必须用名称列出候选，
-   不得只展示 key；unmatchedKeys 非空时说明业务配置未在航线树中找到，不能猜测名称。
+   只能使用 routeTypes 中的航线。用户明确指定航线类型时，按名称匹配并使用真实 key；用户未指定时，
+   一律采用 defaultRouteType 指向的“可见光”航线并将其 key 作为 track_type，不得列出候选或追问，
+   用户可在前端自行修改。defaultRouteType 为空时不得编造编码，继续组装并将 track_type 留空；
+   组装工具还会按上述专业和作业性质白名单执行同一规则；不在白名单时不调用航线接口并输出空字符串；
+   unmatchedKeys 非空时说明业务配置未在航线树中找到，不能猜测名称。
 5. 用户明确的值优先。每天巡检次数默认1，巡检时段默认08:30:00-17:30:00。
    用户未表达拍摄类别时默认 pictureType=1。用户明确拍摄类别时：可见光的 pictureType=1，
    红外的 pictureType=0，二者都有时 pictureType=2。

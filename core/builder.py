@@ -991,6 +991,16 @@ class GraphBuilder:
 
     def _after_expert_next(self, state: AgentState) -> str:
         """汇合后等用户补充、单专家答复直接结束；多专家结果回 supervisor 综合。"""
+        messages = state.get("messages", [])
+        latest_human = next(
+            (message for message in reversed(messages) if isinstance(message, HumanMessage)),
+            None,
+        )
+        if (
+            latest_human is not None
+            and latest_human.additional_kwargs.get("axis_direct_agent") in self._agent_names
+        ):
+            return "end"
         return self._agent_next(state)
 
     # ------------------------------------------------------------ 装配

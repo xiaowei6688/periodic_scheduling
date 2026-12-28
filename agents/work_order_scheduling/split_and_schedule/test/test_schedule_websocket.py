@@ -247,7 +247,8 @@ class TestScheduleWebSocket(unittest.TestCase):
     def test_schedule_approval_buttons_use_structured_actions(self):
         html = CHAT_HTML_FILE.read_text(encoding="utf-8")
         self.assertIn("displayArguments?.confirmation", html)
-        self.assertIn("displayArguments?.scheduleResult", html)
+        self.assertIn("displayArguments?.schedulePreview", html)
+        self.assertNotIn("displayArguments?.scheduleResult", html)
         self.assertIn("confirmationView?.actions", html)
         self.assertIn("decide(spec.action, spec.comment || '')", html)
         self.assertNotIn("displayArguments?.['确认视图']", html)

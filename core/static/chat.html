@@ -362,34 +362,13 @@
       const displayArguments = event.display_arguments;
       const isScheduleApproval = event.tool_name === 'confirm_work_order_submission';
       const confirmationView = isScheduleApproval ? displayArguments?.confirmation : null;
-      const assembled = isScheduleApproval ? displayArguments?.scheduleResult : null;
+      const preview = isScheduleApproval ? displayArguments?.schedulePreview : null;
       let detail;
-      if (assembled && typeof assembled === 'object') {
+      if (preview && typeof preview === 'object') {
         detail = document.createElement('div');
         const summary = document.createElement('p');
-        const plans = assembled.planSetInfo || {};
-        summary.textContent = `计划 ${plans.planCount ?? 0} 个 · 新工单 ${plans.workOrderCount ?? 0} 张 · 旧工单 ${assembled.oldWorkOrders?.length ?? 0} 张 · 排班入口 ${assembled.entry || '-'}`;
+        summary.textContent = `计划 ${preview.planCount ?? 0} 个 · 新工单 ${preview.workOrderCount ?? 0} 张 · 旧工单 ${preview.oldWorkOrderCount ?? 0} 张 · 排班入口 ${preview.entry || '-'}`;
         detail.append(summary);
-        const rows = (assembled.planStrategyList || []).flatMap((strategy) =>
-          (strategy.planList || []).flatMap((plan) =>
-            (plan.workOrders || []).map((order) => ({
-              no: order.workOrderNo || order.workOrderGuid,
-              plan: plan.planNo || plan.planGuid,
-              method: String(order.inspectionMethod) === '1' ? '机场' : '人工',
-              start: order.startDate || '未排入',
-              end: order.endDate || '',
-            }))
-          )
-        );
-        for (const order of assembled.oldWorkOrders || []) {
-          rows.push({
-            no: order.workOrderNo || order.workOrderGuid,
-            plan: order.planNo || order.planGuid,
-            method: '旧工单',
-            start: order.startDate || '未排入',
-            end: order.endDate || '',
-          });
-        }
         const tableWrap = document.createElement('div'); tableWrap.className = 'approval-result';
         const table = document.createElement('table');
         const head = document.createElement('thead');
@@ -399,18 +378,14 @@
         }
         head.append(headerRow); table.append(head);
         const body = document.createElement('tbody');
-        for (const row of rows) {
+        for (const row of preview.rows || []) {
           const tr = document.createElement('tr');
-          for (const value of [row.no, row.plan, row.method, row.start, row.end]) {
+          for (const value of [row.workOrder, row.plan, row.method, row.start || '未排入', row.end]) {
             const cell = document.createElement('td'); cell.textContent = value || ''; tr.append(cell);
           }
           body.append(tr);
         }
         table.append(body); tableWrap.append(table); detail.append(tableWrap);
-        const full = document.createElement('details'); full.className = 'approval-json';
-        const caption = document.createElement('summary'); caption.textContent = '查看完整组装结果';
-        const json = document.createElement('pre'); json.textContent = JSON.stringify(assembled, null, 2);
-        full.append(caption, json); detail.append(full);
       } else if (displayArguments && typeof displayArguments === 'object' && !Array.isArray(displayArguments)) {
         detail = document.createElement('dl'); detail.className = 'approval-details';
         for (const [labelText, valueText] of Object.entries(displayArguments)) {

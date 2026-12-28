@@ -24,6 +24,11 @@ _ROUTE_NAME_FIELDS = (
     "title", "label", "name", "dictValue", "routeTypeName", "trackTypeName",
 )
 _ROUTE_DEVICE_TYPES = {"输电": "tms", "配电": "dms", "变电": "sms"}
+_ROUTE_WORK_NATURES = {
+    "输电": {"本体日常巡视", "红外巡视", "鸟害巡视", "三跨巡视", "导线巡视", "光缆检测"},
+    "配电": {"自主化巡检", "故障巡视", "红外巡视"},
+    "变电": set(),
+}
 _WORK_NATURE_KEY_FIELDS = (
     "dictKey", "code", "key", "value", "id", "guid", "workNatureSub",
 )
@@ -679,7 +684,15 @@ def get_selectable_route_types(
     work_nature_sub: str,
 ) -> dict[str, Any]:
     """同时查询航线类型树和作业性质可选 key，返回 key 对应的明确航线名称。"""
-    client = get_shared_client()
+    return _selectable_route_types(get_shared_client(), professional, work_nature_sub)
+
+
+def _selectable_route_types(
+    client: Any,
+    professional: Literal["输电", "配电", "变电"],
+    work_nature_sub: str,
+) -> dict[str, Any]:
+    """查询作业性质可用航线，并标记可见光默认项。"""
     tree = _response_data(client.get(
         "/api/main-server/route/common/getRouteTypeTree",
         {"deviceType": _ROUTE_DEVICE_TYPES[professional]},
@@ -690,14 +703,45 @@ def get_selectable_route_types(
     ))
     keys = _selectable_keys(key_data)
     route_index = _route_type_index(tree)
+    route_types = [
+        {"key": key, "name": route_index[key]}
+        for key in keys if key in route_index
+    ]
+    default_route_type = next(
+        (
+            route_type for route_type in route_types
+            if "可见光" in str(route_type.get("name") or "")
+        ),
+        None,
+    )
     return {
         "keys": keys,
-        "routeTypes": [
-            {"key": key, "name": route_index[key]}
-            for key in keys if key in route_index
-        ],
+        "routeTypes": route_types,
+        "defaultRouteType": default_route_type,
         "unmatchedKeys": [key for key in keys if key not in route_index],
     }
+
+
+def _resolve_track_type(
+    client: Any,
+    professional: Literal["输电", "配电", "变电"],
+    work_nature_name: str,
+    work_nature_sub: str,
+    track_type: str,
+) -> str:
+    """仅白名单作业性质查询航线；其他作业性质始终不设置 trackType。"""
+    if str(work_nature_name or "").strip() not in _ROUTE_WORK_NATURES[professional]:
+        return ""
+    requested = str(track_type or "").strip()
+    selectable = _selectable_route_types(client, professional, work_nature_sub)
+    route_types = selectable["routeTypes"]
+    if not route_types:
+        return ""
+    available_keys = {str(item.get("key") or "").strip() for item in route_types}
+    if requested:
+        return requested if requested in available_keys else ""
+    default_route = selectable.get("defaultRouteType")
+    return str((default_route or {}).get("key") or "").strip()
 
 
 @tool("request_plan_fields")
@@ -791,11 +835,15 @@ def _assemble_plan_creation(
     tower_labels: str = "",
 ) -> dict[str, Any]:
     """校验并组装前端计划集预填 JSON；线路会重新查询后端并生成 lineList。"""
-    tree = _response_data(get_shared_client().get(
+    client = get_shared_client()
+    tree = _response_data(client.get(
         "/api/zxhc-system/dict-biz/dictionary-tree",
         {"code": "work_nature_tree"},
     ))
     work_nature_leaf = _work_nature_leaf(tree, work_nature_sub)
+    resolved_track_type = _resolve_track_type(
+        client, professional, work_nature_leaf["name"], work_nature_sub, track_type,
+    )
     category = professional_code(professional)
     available_lines = _available_plan_lines(
         professional=professional,
@@ -876,7 +924,7 @@ def _assemble_plan_creation(
         set_area_code=selected_area_code,
         project_id=project_id,
         inspection_method=inspection_method,
-        track_type=track_type,
+        track_type=resolved_track_type,
         is_validate=is_validate,
         execution_mode=execution_mode,
         weekly_days=weekly_days,

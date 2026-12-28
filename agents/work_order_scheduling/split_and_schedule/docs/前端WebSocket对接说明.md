@@ -132,7 +132,7 @@ const displayName = event.agent_display_name;
 | `description` | 动态审批总结 |
 | `display_arguments.confirmation` | 确认视图、统计和按钮数据 |
 | `display_arguments.scheduleSummary` | 简短排班摘要 |
-| `display_arguments.scheduleResult` | 完整排班结果 |
+| `display_arguments.schedulePreview` | 审批卡所需的精简排班预览；完整结果在最终 `done.artifacts` 中 |
 | `fields` | 动态表单定义；排班确认通常为空数组 |
 
 `confirmation` 主要字段：
@@ -153,7 +153,7 @@ const displayName = event.agent_display_name;
 const args = event.display_arguments;
 const confirmation = args.confirmation;
 const scheduleSummary = args.scheduleSummary;
-const scheduleResult = args.scheduleResult;
+const schedulePreview = args.schedulePreview;
 
 for (const button of confirmation.actions) {
   renderButton(button.label, () => sendApproval({

@@ -11,6 +11,38 @@ from core.steps import with_progress
 from .scheduling import _confirmation_view, _schedule_summary
 
 
+def _schedule_preview(result: dict) -> dict:
+    """仅保留审批卡渲染所需字段，完整结果继续由 Artifact 交付。"""
+    rows = []
+    for strategy in result.get("planStrategyList") or []:
+        for plan in strategy.get("planList") or []:
+            plan_ref = plan.get("planNo") or plan.get("planGuid")
+            for order in plan.get("workOrders") or []:
+                rows.append({
+                    "workOrder": order.get("workOrderNo") or order.get("workOrderGuid"),
+                    "plan": plan_ref,
+                    "method": "机场" if str(order.get("inspectionMethod")) == "1" else "人工",
+                    "start": order.get("startDate"),
+                    "end": order.get("endDate"),
+                })
+    for order in result.get("oldWorkOrders") or []:
+        rows.append({
+            "workOrder": order.get("workOrderNo") or order.get("workOrderGuid"),
+            "plan": order.get("planNo") or order.get("planGuid"),
+            "method": "旧工单",
+            "start": order.get("startDate"),
+            "end": order.get("endDate"),
+        })
+    plan_set = result.get("planSetInfo") or {}
+    return {
+        "planCount": plan_set.get("planCount", 0),
+        "workOrderCount": plan_set.get("workOrderCount", 0),
+        "oldWorkOrderCount": len(result.get("oldWorkOrders") or []),
+        "entry": result.get("entry"),
+        "rows": rows,
+    }
+
+
 def _make_confirm_work_order_submission_tool(store: ArtifactStore | None = None):
     def confirm(schedule_artifact_id: str, config: RunnableConfig) -> dict | str:
         """展示本轮完整排班结果并发起人工确认。"""
@@ -43,7 +75,7 @@ def _make_confirm_work_order_submission_tool(store: ArtifactStore | None = None)
                 display_arguments=lambda _: {
                     "confirmation": confirmation,
                     "scheduleSummary": _schedule_summary(result),
-                    "scheduleResult": result,
+                    "schedulePreview": _schedule_preview(result),
                 },
                 required_fields=("schedule_artifact_id",),
             ),

@@ -767,6 +767,21 @@ class TestPlanLookupTools(unittest.TestCase):
         _LINE_AREA_CACHE.clear()
         _AREA_CACHE.clear()
 
+    def _cache_lines(self, lines, *, category="tms"):
+        cached = [{
+            **line,
+            "voltageLevel": "AC110kV",
+            "setAreaCode": "100112102106",
+            "areaName": "测试单位",
+        } for line in lines]
+        _TREE_LINE_CACHE[(category, "AC110kV", "100112102106")] = cached
+        _AREA_CACHE[(category, "AC110kV", "100112102106")] = {
+            "setAreaCode": "100112102106",
+            "areaName": "测试单位",
+        }
+        for line in cached:
+            _LINE_AREA_CACHE[(category, line["lineGuid"])] = line
+
     def test_work_nature_comes_from_leaf_remark(self):
         self.assertEqual(_work_nature_remark(WORK_NATURE_TREE, "d-example"), "2")
 
@@ -1140,6 +1155,7 @@ class TestPlanLookupTools(unittest.TestCase):
                 {"key": "5", "name": "可见光航线"},
                 {"key": "6", "name": "红外航线"},
             ],
+            "defaultRouteType": {"key": "5", "name": "可见光航线"},
             "unmatchedKeys": [],
         })
         self.assertEqual(get_client.return_value.get.call_count, 2)
@@ -1165,6 +1181,10 @@ class TestPlanLookupTools(unittest.TestCase):
             {"key": "5", "name": "可见光"},
             {"key": "6", "name": "红外"},
         ])
+        self.assertEqual(
+            result["defaultRouteType"],
+            {"key": "5", "name": "可见光"},
+        )
         get_client.return_value.get.assert_any_call(
             "/api/main-server/route/natureTrackType/tree-keys",
             {"workNatureSub": "d-channel"},
@@ -1181,6 +1201,146 @@ class TestPlanLookupTools(unittest.TestCase):
             "work_nature_sub": "d-channel",
         })
         self.assertEqual(result["unmatchedKeys"], ["6"])
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_selectable_route_types_has_no_default_when_visible_light_is_unavailable(
+        self, get_client,
+    ):
+        get_client.return_value.get.side_effect = [
+            {"code": 200, "data": [{"key": "6", "title": "红外航线"}]},
+            {"code": 200, "data": ["6"]},
+        ]
+
+        result = get_selectable_route_types.invoke({
+            "professional": "配电",
+            "work_nature_sub": "d-channel",
+        })
+
+        self.assertIsNone(result["defaultRouteType"])
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_assembler_defaults_track_type_only_when_work_nature_has_routes(
+        self, get_client,
+    ):
+        self._cache_lines(LINE_RESPONSE)
+        route_work_nature_tree = [{
+            "dictKey": "t-example",
+            "dictValue": "本体日常巡视",
+            "remark": "2",
+            "children": [],
+        }]
+        get_client.return_value.get.side_effect = [
+            {"code": 200, "data": route_work_nature_tree},
+            {"code": 200, "data": [
+                {"guid": "5", "name": "可见光"},
+                {"guid": "6", "name": "红外"},
+            ]},
+            {"code": 200, "data": ["5", "6"]},
+        ]
+        get_client.return_value.post.return_value = {
+            "code": 200, "data": LINE_RESPONSE,
+        }
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("route-default-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+
+        tool.invoke(
+            {
+                **BASE_INPUT,
+                **LINE_TOOL_INPUT,
+                "work_nature_sub": "t-example",
+            },
+            config={"configurable": {
+                "thread_id": "route-default-thread", "artifact_run_id": run_id,
+            }},
+        )
+
+        delivered = materialize_artifact_delivery(
+            store, "route-default-thread", run_id,
+        )
+        self.assertEqual(delivered[0][1]["trackType"], "5")
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_distribution_three_cross_skips_route_apis_and_clears_track_type(
+        self, get_client,
+    ):
+        self._cache_lines(LINE_RESPONSE, category="dms")
+        three_cross_tree = [{
+            "dictKey": "d-three-cross",
+            "dictValue": "三跨巡视",
+            "remark": "2",
+            "children": [],
+        }]
+        get_client.return_value.get.return_value = {
+            "code": 200, "data": three_cross_tree,
+        }
+        get_client.return_value.post.return_value = {
+            "code": 200, "data": LINE_RESPONSE,
+        }
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("route-empty-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+
+        tool.invoke(
+            {
+                **BASE_INPUT,
+                **LINE_TOOL_INPUT,
+                "professional": "配电",
+                "work_nature_sub": "d-three-cross",
+                "track_type": "5",
+            },
+            config={"configurable": {
+                "thread_id": "route-empty-thread", "artifact_run_id": run_id,
+            }},
+        )
+
+        delivered = materialize_artifact_delivery(store, "route-empty-thread", run_id)
+        self.assertEqual(delivered[0][1]["trackType"], "")
+        self.assertEqual(get_client.return_value.get.call_count, 1)
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_assembler_preserves_explicit_allowed_track_type(
+        self, get_client,
+    ):
+        self._cache_lines(LINE_RESPONSE)
+        route_work_nature_tree = [{
+            "dictKey": "t-example",
+            "dictValue": "本体日常巡视",
+            "remark": "2",
+            "children": [],
+        }]
+        get_client.return_value.get.side_effect = [
+            {"code": 200, "data": route_work_nature_tree},
+            {"code": 200, "data": [
+                {"guid": "5", "name": "可见光"},
+                {"guid": "6", "name": "红外"},
+            ]},
+            {"code": 200, "data": ["5", "6"]},
+        ]
+        get_client.return_value.post.return_value = {
+            "code": 200, "data": LINE_RESPONSE,
+        }
+        store = MemoryArtifactStore()
+        run_id = store.begin_run("route-explicit-thread")
+        tool = bind_artifact_store(assemble_plan_creation, store, "plan_creation")
+
+        tool.invoke(
+            {
+                **BASE_INPUT,
+                **LINE_TOOL_INPUT,
+                "work_nature_sub": "t-example",
+                "track_type": "6",
+            },
+            config={"configurable": {
+                "thread_id": "route-explicit-thread", "artifact_run_id": run_id,
+            }},
+        )
+
+        delivered = materialize_artifact_delivery(
+            store, "route-explicit-thread", run_id,
+        )
+        self.assertEqual(delivered[0][1]["trackType"], "6")
+        self.assertEqual(get_client.return_value.get.call_count, 3)
 
     def test_agent_is_discoverable(self):
         registry = AgentRegistry().discover_package("agents")

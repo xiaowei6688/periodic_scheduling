@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from langchain_core.messages import HumanMessage
+
 from core.approval import ApprovalDecision
 from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize_artifact_delivery
 from core.builder import GraphBuilder
@@ -145,6 +147,18 @@ class TestAgentTools(unittest.TestCase):
             "总调度汇总结果",
         ])
 
+    def test_direct_agent_turn_ends_without_supervisor_summary(self):
+        spec = AgentRegistry().discover_package("agents").get("split_and_schedule")
+        builder = GraphBuilder([spec], MagicMock(), settings=Settings())
+        direct_state = {"messages": [HumanMessage(
+            content="排班",
+            additional_kwargs={"axis_direct_agent": "split_and_schedule"},
+        )]}
+        normal_state = {"messages": [HumanMessage(content="排班")]}
+
+        self.assertEqual(builder._after_expert_next(direct_state), "end")
+        self.assertEqual(builder._after_expert_next(normal_state), "prepare")
+
     def test_submission_approval_uses_existing_framework_contract(self):
         store = MemoryArtifactStore()
         run_id = store.begin_run("test-thread")
@@ -176,8 +190,11 @@ class TestAgentTools(unittest.TestCase):
              "action": "reject", "comment": ""},
         ])
         self.assertIn("新工单 0 张", request["display_arguments"]["scheduleSummary"])
-        self.assertEqual(request["display_arguments"]["scheduleResult"],
-                         store.get("test-thread", artifact.id)[1])
+        preview = request["display_arguments"]["schedulePreview"]
+        self.assertEqual(preview["entry"], "normal")
+        self.assertEqual(preview["workOrderCount"], 16)
+        self.assertEqual(preview["rows"], [])
+        self.assertNotIn("scheduleResult", request["display_arguments"])
         self.assertNotIn("确认视图", request["display_arguments"])
         self.assertNotIn("排班摘要", request["display_arguments"])
         self.assertNotIn("完整组装结果", request["display_arguments"])
@@ -185,6 +202,8 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(approved["confirmationVariant"], "ready")
         self.assertEqual(approved["scheduleArtifactId"], artifact.id)
         self.assertEqual(approved["message"], "已确认提交意向")
+        self.assertEqual(store.get("test-thread", artifact.id)[1]["planSetInfo"],
+                         {"workOrderCount": 16})
 
         with patch("core.approval.interrupt", return_value=ApprovalDecision(action="reject")):
             rejected = bound.invoke(arguments, config=config)
