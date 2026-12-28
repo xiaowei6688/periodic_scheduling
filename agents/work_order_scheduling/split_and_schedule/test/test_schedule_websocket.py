@@ -16,7 +16,13 @@ from agents.work_order_scheduling.split_and_schedule.tools import (
     REQUEST_NAMESPACE,
     schedule_work_orders_from_request,
 )
-from core.api import ChatRequest, WorkOrderScheduleRequest, create_app
+from core.api import (
+    ChatRequest,
+    WorkOrderScheduleRequest,
+    _approval_responses,
+    create_app,
+)
+from core.approval import ApprovalRequest, PendingApproval
 from core.artifacts import MemoryArtifactStore, bind_artifact_store, materialize_artifact_delivery
 from core.steps import StepEvent
 from core.workflow_state import MemoryWorkflowStateStore, bind_workflow_state_store
@@ -75,6 +81,14 @@ class _Runtime:
         self.artifact_store.delete_run(thread_id, run_id)
         return artifacts
 
+    def get_artifacts(self, *, thread_id):
+        run_id = self.artifact_store.active_run(thread_id)
+        entries = materialize_artifact_delivery(self.artifact_store, thread_id, run_id)
+        return [
+            {"id": item.id, "producer": item.producer, "type": item.type, "data": data}
+            for item, data in entries
+        ]
+
     def discard_artifact_run(self, *, thread_id):
         run_id = self.artifact_store.active_run(thread_id)
         if run_id:
@@ -130,6 +144,48 @@ class _Runtime:
 
 
 class TestScheduleWebSocket(unittest.TestCase):
+    def test_approval_response_injects_full_result_without_consuming_artifact(self):
+        runtime = _Runtime()
+        run_id = runtime.begin_artifact_run(thread_id="approval-artifacts")
+        full_result = {
+            "planSetInfo": {"workOrderCount": 1},
+            "planStrategyList": [{"planList": [{"workOrders": [{"id": "new-1"}]}]}],
+            "oldWorkOrders": [{"id": "old-1"}],
+        }
+        runtime.artifact_store.put(
+            "approval-artifacts",
+            "scheduled_work_orders",
+            full_result,
+            run_id=run_id,
+            producer="split_and_schedule",
+        )
+        pending = [PendingApproval(
+            approval_id="approval-1",
+            request=ApprovalRequest(
+                tool_name="confirm_work_order_submission",
+                description="确认排班结果",
+                arguments={"schedule_artifact_id": "artifact-1"},
+            ),
+            agent="split_and_schedule",
+        )]
+
+        response = _approval_responses(
+            pending,
+            "approval-artifacts",
+            "turn-1",
+            artifacts=runtime.get_artifacts(thread_id="approval-artifacts"),
+        )
+
+        self.assertNotIn("artifacts", response.model_dump())
+        self.assertEqual(
+            response.approvals[0].display_arguments["scheduleResult"],
+            full_result,
+        )
+        self.assertEqual(
+            runtime.take_artifacts(thread_id="approval-artifacts")[0]["data"],
+            full_result,
+        )
+
     def test_agent_requests_share_common_request_contract(self):
         common = {
             "type": "plan_creation",

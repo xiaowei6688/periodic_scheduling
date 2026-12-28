@@ -133,6 +133,7 @@ const displayName = event.agent_display_name;
 | `display_arguments.confirmation` | 确认视图、统计和按钮数据 |
 | `display_arguments.scheduleSummary` | 简短排班摘要 |
 | `display_arguments.schedulePreview` | 审批卡所需的精简排班预览；完整结果在最终 `done.artifacts` 中 |
+| `display_arguments.scheduleResult` | 兼容旧前端的完整排班结果；仅在发送审批事件时从 Artifact 注入 |
 | `fields` | 动态表单定义；排班确认通常为空数组 |
 
 `confirmation` 主要字段：

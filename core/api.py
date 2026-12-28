@@ -198,12 +198,33 @@ class ApprovalDecisionRequest(ApprovalDecision):
     turn_id: str = ""
 
 
+def _approval_display_arguments(
+    approval: PendingApproval,
+    artifacts: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """发送审批事件时补回旧版完整结果字段，不把大对象写入审批检查点。"""
+    display_arguments = dict(approval.request.display_arguments or {})
+    if approval.request.tool_name == "confirm_work_order_submission":
+        scheduled = next(
+            (
+                artifact.get("data")
+                for artifact in artifacts
+                if artifact.get("type") == "scheduled_work_orders"
+            ),
+            None,
+        )
+        if isinstance(scheduled, dict):
+            display_arguments["scheduleResult"] = scheduled
+    return display_arguments or None
+
+
 def _approval_responses(
     pending: list[PendingApproval],
     thread_id: str,
     turn_id: str,
     steps: list[StepEvent] | None = None,
     agent_display_names: dict[str, str] | None = None,
+    artifacts: list[dict[str, Any]] | None = None,
 ) -> ApprovalRequiredResponse:
     """把当前所有待审批请求一次性暴露给审批端。"""
     return ApprovalRequiredResponse(
@@ -216,7 +237,9 @@ def _approval_responses(
                 description=approval.request.description,
                 arguments=approval.request.arguments,
                 display_title=approval.request.display_title,
-                display_arguments=approval.request.display_arguments,
+                display_arguments=_approval_display_arguments(
+                    approval, artifacts or [],
+                ),
                 fields=approval.request.fields,
                 agent=approval.agent,
                 agent_display_name=(agent_display_names or {}).get(approval.agent, ""),
@@ -448,6 +471,7 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                 turn_id,
                 steps,
                 chat_runtime.agent_display_names,
+                chat_runtime.get_artifacts(thread_id=internal_id),
             )
         pending_turn_ids.pop(internal_id, None)
         return ChatResponse(
@@ -505,6 +529,7 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                 turn_id,
                 steps,
                 chat_runtime.agent_display_names,
+                chat_runtime.get_artifacts(thread_id=internal_id),
             )
         pending_turn_ids.pop(internal_id, None)
         return ChatResponse(
@@ -576,6 +601,7 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
             pending = await chat_runtime.apending_approvals(thread_id=internal_id)
             if pending:
                 pending_turn_ids[internal_id] = turn_id
+                artifacts = chat_runtime.get_artifacts(thread_id=internal_id)
                 for approval in pending:
                     agent_display_name = (
                         chat_runtime.agent_display_names.get(approval.agent) or ""
@@ -588,6 +614,9 @@ def create_app(runtime: AgentRuntime | None = None) -> FastAPI:
                         "approval_id": approval.approval_id,
                         "agent": approval.agent,
                         "agent_display_name": agent_display_name,
+                        "display_arguments": _approval_display_arguments(
+                            approval, artifacts,
+                        ),
                     })
                 return
             pending_turn_ids.pop(internal_id, None)
