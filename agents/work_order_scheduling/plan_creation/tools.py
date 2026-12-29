@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
+from decimal import Decimal
 from typing import Any, Literal
 
 from langchain_core.tools import tool
@@ -83,18 +85,28 @@ def _project_units(value: Any) -> list[dict[str, str]]:
     return units
 
 
+def _voltage_signature(value: Any) -> tuple[set[Decimal], str]:
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = re.sub(r"\s+", "", text).replace("千伏", "kv")
+    current = (
+        "dc" if "直流" in text or "dc" in text
+        else "ac" if "交流" in text or "ac" in text
+        else ""
+    )
+    numbers = re.findall(r"(\d+(?:\.\d+)?)kv", text)
+    if not numbers:
+        match = re.fullmatch(r"(?:ac|dc|交流|直流)?(\d+(?:\.\d+)?)", text)
+        numbers = [match.group(1)] if match else []
+    return {Decimal(number) for number in numbers}, current
+
+
 def _filter_voltage_levels(
     levels: list[dict[str, str]], user_voltage: str,
 ) -> list[dict[str, str]]:
-    query = re.sub(r"\s+", "", str(user_voltage or "")).casefold()
+    query = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(user_voltage or ""))).casefold()
     if not query:
         return levels
-    query_numbers = re.findall(r"\d+(?:\.\d+)?", query)
-    query_current = (
-        "dc" if "直流" in query or query.startswith("dc")
-        else "ac" if "交流" in query or query.startswith("ac")
-        else ""
-    )
+    query_numbers, query_current = _voltage_signature(query)
     matches: list[dict[str, str]] = []
     for level in levels:
         code = re.sub(r"\s+", "", level["voltageLevel"]).casefold()
@@ -102,15 +114,13 @@ def _filter_voltage_levels(
         if query in (code, name):
             matches.append(level)
             continue
-        candidate_numbers = re.findall(r"\d+(?:\.\d+)?", code + name)
-        candidate_current = (
-            "dc" if "直流" in name or code.startswith("dc")
-            else "ac" if "交流" in name or code.startswith("ac")
-            else ""
-        )
+        code_numbers, code_current = _voltage_signature(code)
+        name_numbers, name_current = _voltage_signature(name)
+        candidate_numbers = code_numbers | name_numbers
+        candidate_current = code_current or name_current
         if (
             query_numbers
-            and query_numbers[0] in candidate_numbers
+            and bool(query_numbers & candidate_numbers)
             and (
                 not query_current
                 or not candidate_current
@@ -312,22 +322,37 @@ def _generated_plan_set_name(
     )
 
 
-def _voltage_levels(value: Any, professional_category: str) -> list[dict[str, str]]:
+def _voltage_groups(value: Any) -> list[Any]:
+    """接受单位数组、单个单位对象和常见分页包装。"""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        for key in ("records", "list", "rows", "data"):
+            if key in value:
+                return _voltage_groups(value[key])
+        if "children" in value:
+            return [value]
+    return []
+
+
+def _voltage_levels(
+    value: Any, professional_category: str, dept_code: str = "",
+) -> list[dict[str, str]]:
     levels: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for group in value if isinstance(value, list) else []:
-        if not isinstance(group, dict) or group.get("hasChildren") is not True:
+    for group in _voltage_groups(value):
+        if not isinstance(group, dict):
             continue
         children = group.get("children")
         if not isinstance(children, list):
             continue
-        area_code = str(group.get("guid") or group.get("cuGuid") or "").strip()
+        area_code = str(group.get("guid") or group.get("cuGuid") or dept_code or "").strip()
         area_name = str(group.get("name") or "").strip()
         for child in children:
             if not isinstance(child, dict):
                 continue
-            voltage_level = str(child.get("cuGuid") or "").strip()
-            parent_guid = str(child.get("parentGuid") or "").strip()
+            voltage_level = str(child.get("voltageLevel") or child.get("cuGuid") or "").strip()
+            parent_guid = str(child.get("parentGuid") or area_code).strip()
             resolved_area_code = area_code or parent_guid
             if not voltage_level or not parent_guid:
                 continue
@@ -352,26 +377,23 @@ def _voltage_levels(value: Any, professional_category: str) -> list[dict[str, st
 def _tree_voltage_levels(
     value: Any,
     professional_category: str,
+    dept_code: str = "",
 ) -> list[dict[str, str]]:
     levels: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    for department in value if isinstance(value, list) else []:
+    for department in _voltage_groups(value):
         if not isinstance(department, dict):
             continue
-        try:
-            has_nodes = int(department.get("nextNodeNum") or 0) > 0
-        except (TypeError, ValueError):
-            has_nodes = False
-        if not has_nodes:
-            continue
-        department_guid = str(department.get("guid") or "").strip()
+        department_guid = str(department.get("guid") or dept_code or "").strip()
         department_name = str(department.get("name") or "").strip()
-        for level in department.get("children") or []:
+        children = department.get("children")
+        for level in children if isinstance(children, list) else []:
             if not isinstance(level, dict):
                 continue
-            voltage_level = str(level.get("cuGuid") or "").strip()
+            voltage_level = str(level.get("voltageLevel") or level.get("cuGuid") or "").strip()
             parent_guid = str(level.get("parentGuid") or department_guid).strip()
-            line_items = level.get("children") or []
+            line_items = level.get("children")
+            line_items = line_items if isinstance(line_items, list) else []
             lines = [
                 {
                     "lineGuid": str(item.get("guid") or "").strip(),
@@ -385,7 +407,7 @@ def _tree_voltage_levels(
                 and str(item.get("guid") or "").strip()
                 and str(item.get("name") or "").strip()
             ]
-            if not voltage_level or not parent_guid or not lines:
+            if not voltage_level or not parent_guid:
                 continue
             _TREE_LINE_CACHE[(professional_category, voltage_level, parent_guid)] = lines
             _AREA_CACHE[(professional_category, voltage_level, parent_guid)] = {
@@ -603,23 +625,55 @@ def get_plan_voltage_levels(
     result = get_shared_client().post(endpoint, payload)
     data = _response_data(result)
     levels = (
-        _voltage_levels(data, category)
+        _voltage_levels(data, category, normalized_dept_code)
         if professional == "输电"
-        else _tree_voltage_levels(data, category)
+        else _tree_voltage_levels(data, category, normalized_dept_code)
     )
     filtered = _filter_voltage_levels(levels, user_voltage)
     query_key = "|".join((category, normalized_dept_code or "*", normalized_voltage or "*"))
     status = "matched" if filtered else "no_match"
+    if filtered:
+        reason = "matched"
+        if category in {"dms", "sms"} and not any(
+            _TREE_LINE_CACHE.get((category, item["voltageLevel"], item["parentGuid"]))
+            for item in filtered
+        ):
+            reason = "matched_no_lines"
+        message = (
+            f"查询已完成，找到 {len(filtered)} 个匹配电压等级；请从 levels 继续处理。"
+            if reason == "matched"
+            else "已匹配电压等级，但本次返回中没有该电压下的可用线路；不得表述为电压不存在。"
+        )
+    elif levels:
+        reason = "no_voltage_match"
+        message = "本次已解析出电压等级，但未匹配用户指定电压；可参考 availableLevels，不能声称电压树未配置。"
+    else:
+        empty = not data or (
+            isinstance(data, dict)
+            and any(key in data and not data[key] for key in ("records", "list", "rows", "data"))
+        )
+        reason = "empty_response" if empty else "unrecognized_structure"
+        message = (
+            "当前专业、单位条件下接口返回为空；不能据此断言系统未配置电压树。"
+            if empty else "接口返回了数据，但未解析到有效电压节点；需核对返回结构和电压编码、归属单位字段，不能断言系统未配置电压树。"
+        )
+    if not filtered:
+        message += " 不得改写为 AC/交流 等同义表达或清空单位条件重复查询。"
     result = {
         "status": status,
+        "reason": reason,
         "queryKey": query_key,
         "levels": [dict(item) for item in filtered],
+        "availableLevels": [dict(item) for item in levels] if not filtered else [],
         "retryAllowed": False,
-        "message": (
-            f"查询已完成，找到 {len(filtered)} 个匹配电压等级；请从 levels 继续处理。"
-            if filtered
-            else "查询已完成，但没有匹配的电压等级。相同 queryKey 不得再次调用本工具。"
-        ),
+        "diagnostics": {
+            "endpoint": endpoint,
+            "deptCode": normalized_dept_code,
+            "rawGroupCount": len(_voltage_groups(data)),
+            "parsedLevelCount": len(levels),
+            "matchedLevelCount": len(filtered),
+        },
+        "message": message,
     }
     _VOLTAGE_LEVEL_CACHE[cache_key] = (time.monotonic(), result)
     return result

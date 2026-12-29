@@ -1521,13 +1521,12 @@ class TestPlanLookupTools(unittest.TestCase):
             "professional": "输电",
             "user_voltage": "220kV",
         })
-        self.assertEqual(result, {
-            "status": "no_match",
-            "queryKey": "tms|*|220kv",
-            "levels": [],
-            "retryAllowed": False,
-            "message": "查询已完成，但没有匹配的电压等级。相同 queryKey 不得再次调用本工具。",
-        })
+        self.assertEqual(result["status"], "no_match")
+        self.assertEqual(result["reason"], "empty_response")
+        self.assertEqual(result["queryKey"], "tms|*|220kv")
+        self.assertEqual(result["levels"], [])
+        self.assertFalse(result["retryAllowed"])
+        self.assertIn("不能据此断言", result["message"])
         get_client.return_value.post.assert_called_once_with(
             "/api/data-server/imageLib/getTmsVoltageLevel",
             {"deptCode": "", "professionalCategory": "tms", "towerTag": ""},
@@ -1581,6 +1580,123 @@ class TestPlanLookupTools(unittest.TestCase):
 
         self.assertEqual(second, first)
         get_client.return_value.post.assert_called_once()
+
+
+class TestVoltageLookupRobustness(unittest.TestCase):
+    def _lookup(self, data, professional="输电", user_voltage="110kV"):
+        _VOLTAGE_LEVEL_CACHE.clear()
+        _TREE_LINE_CACHE.clear()
+        _AREA_CACHE.clear()
+        _LINE_AREA_CACHE.clear()
+        with patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client") as client:
+            client.return_value.post.return_value = {"code": 200, "data": data}
+            result = get_plan_voltage_levels.invoke({
+                "professional": professional,
+                "dept_code": "100112102106",
+                "user_voltage": user_voltage,
+            })
+            self.assertEqual(client.return_value.post.call_args.args[1]["deptCode"], "100112102106")
+            return result
+
+    def _group(self):
+        return {
+            "guid": "100112102106",
+            "name": "设备管理部",
+            "children": [{
+                "cuGuid": "AC110kV",
+                "name": "交流110kV",
+                "parentGuid": "100112102106",
+            }],
+        }
+
+    def test_transmission_uses_actual_children_despite_has_children_metadata(self):
+        for flag in (None, True, False, 1, "true", "1"):
+            with self.subTest(hasChildren=flag):
+                group = self._group()
+                if flag is not None:
+                    group["hasChildren"] = flag
+                result = self._lookup([group])
+                self.assertEqual(result["status"], "matched")
+                self.assertEqual(result["levels"][0]["voltageLevel"], "AC110kV")
+                self.assertEqual(result["diagnostics"]["parsedLevelCount"], 1)
+
+    def test_voltage_aliases_decimal_units_and_fullwidth_match_same_code(self):
+        for query in ("110kV", "AC110kV", "交流110kV", "110 kV", "110.0kV", "１１０ｋＶ", "110千伏", "110"):
+            with self.subTest(query=query):
+                result = self._lookup([self._group()], user_voltage=query)
+                self.assertEqual(result["status"], "matched")
+                self.assertEqual(result["levels"][0]["voltageLevel"], "AC110kV")
+
+    def test_voltage_query_keeps_ac_dc_and_numeric_levels_distinct(self):
+        group = self._group()
+        group["children"] += [
+            {"cuGuid": "DC110kV", "name": "直流110kV", "parentGuid": "100112102106"},
+            {"cuGuid": "AC1100kV", "name": "交流1100kV", "parentGuid": "100112102106"},
+        ]
+        for query, expected in (
+            ("110kV", ["AC110kV", "DC110kV"]),
+            ("交流110kV", ["AC110kV"]),
+            ("直流110kV", ["DC110kV"]),
+        ):
+            with self.subTest(query=query):
+                result = self._lookup([group], user_voltage=query)
+                self.assertEqual([item["voltageLevel"] for item in result["levels"]], expected)
+
+    def test_voltage_supports_wrappers_and_single_unit_object(self):
+        group = self._group()
+        for data in (group, {"records": [group]}, {"list": [group]}, {"data": {"rows": [group]}}):
+            with self.subTest(data=data):
+                self.assertEqual(self._lookup(data)["status"], "matched")
+
+    def test_voltage_field_and_parent_fallback_preserve_real_identifiers(self):
+        for professional in ("输电", "配电", "变电"):
+            for has_group_guid in (True, False):
+                with self.subTest(professional=professional, has_group_guid=has_group_guid):
+                    group = self._group()
+                    group["children"][0] = {"voltageLevel": "AC110kV", "name": "交流110kV"}
+                    if not has_group_guid:
+                        group.pop("guid")
+                    result = self._lookup([group], professional=professional)
+                    self.assertEqual(result["status"], "matched")
+                    self.assertEqual(result["levels"][0]["parentGuid"], "100112102106")
+                    self.assertEqual(result["levels"][0]["voltageLevel"], "AC110kV")
+
+    def test_distribution_voltage_without_lines_is_not_reported_missing(self):
+        for professional in ("配电", "变电"):
+            for count in (None, 0, "1", "invalid"):
+                with self.subTest(professional=professional, nextNodeNum=count):
+                    group = self._group()
+                    if count is not None:
+                        group["nextNodeNum"] = count
+                    result = self._lookup([group], professional=professional)
+                    self.assertEqual(result["status"], "matched")
+                    self.assertEqual(result["reason"], "matched_no_lines")
+                    with patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client") as client:
+                        lines = get_plan_lines.invoke({
+                            "professional": professional,
+                            "voltage_level": "AC110kV",
+                            "parent_guid": "100112102106",
+                        })
+                        self.assertEqual(lines["totalMatches"], 0)
+                        client.return_value.post.assert_not_called()
+
+    def test_diagnostics_distinguish_empty_response_structure_and_no_match(self):
+        for data, query, reason, parsed in (
+            ([], "110kV", "empty_response", 0),
+            ({"records": []}, "110kV", "empty_response", 0),
+            ({"unknown": "shape"}, "110kV", "unrecognized_structure", 0),
+            ([{"children": [{"name": "交流110kV"}]}], "110kV", "unrecognized_structure", 0),
+            ([self._group()], "220kV", "no_voltage_match", 1),
+        ):
+            with self.subTest(reason=reason, data=data):
+                result = self._lookup(data, user_voltage=query)
+                self.assertEqual(result["status"], "no_match")
+                self.assertEqual(result["reason"], reason)
+                self.assertEqual(result["diagnostics"]["parsedLevelCount"], parsed)
+                self.assertEqual(result["diagnostics"]["deptCode"], "100112102106")
+                self.assertFalse(result["retryAllowed"])
+                if parsed:
+                    self.assertEqual(result["availableLevels"][0]["voltageLevel"], "AC110kV")
 
 
 if __name__ == "__main__":

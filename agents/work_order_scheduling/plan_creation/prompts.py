@@ -24,6 +24,11 @@ SYSTEM_PROMPT = """\
    电压等级和线路。同一 professional、dept_code、user_voltage 组合只能查询一次。工具返回 status、
    queryKey、levels、retryAllowed 和 message；status=no_match 是已经完成查询的明确终态，不是工具失败，
    必须停止该 queryKey 的电压查询，不得改写电压表达、清空 dept_code 或用相同参数重复调用。
+   110kV、AC110kV、交流110kV 等表达由工具统一匹配，不得逐个换词尝试，也不得去掉电压查询全部来重试。
+   无匹配时按 reason 和 diagnostics 如实说明：empty_response 仅表示当前条件接口返回为空；
+   unrecognized_structure 表示返回了数据但解析失败；no_voltage_match 表示已解析候选但没有匹配，
+   此时可展示 availableLevels。matched_no_lines 表示电压存在但没有可用线路。
+   以上情况都不能推断“系统电压树未配置任何数据”，不得把历史同义词重试当作该结论的依据。
    单位不是必填项。用户未说明单位时，在专业和作业性质确定后调用一次 get_plan_voltage_levels，
    dept_code 传空字符串，接口会返回全部单位下的匹配电压；禁止再逐个单位重复查询。用户明确单位时才用
    该单位的 areaCode 限定查询。若后续所选线路跨多个单位，再调用 request_plan_area_selection 让用户选择。
