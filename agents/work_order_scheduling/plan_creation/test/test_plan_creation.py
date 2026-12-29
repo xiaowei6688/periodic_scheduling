@@ -1393,9 +1393,10 @@ class TestPlanLookupTools(unittest.TestCase):
         result = _request_plan_fields.invoke({
             "fields": ["workNature", "startAndEndTime"],
             "work_nature_lookup_attempted": True,
+            "professional": "配电",
         })
         self.assertEqual(result, [
-            {"type": "workNature", "display": True},
+            {"type": "workNature", "display": True, "professionalCategory": "dms"},
             {"type": "startAndEndTime", "display": True},
         ])
 
@@ -1407,6 +1408,7 @@ class TestPlanLookupTools(unittest.TestCase):
         tool.invoke({
             "fields": ["workNature", "startAndEndTime"],
             "work_nature_lookup_attempted": True,
+            "professional": "输电",
         }, config={"configurable": {
             "thread_id": "missing-fields-thread",
             "artifact_run_id": run_id,
@@ -1417,7 +1419,7 @@ class TestPlanLookupTools(unittest.TestCase):
         )
         self.assertEqual(delivered[0][0].type, "plan_creation_fields")
         self.assertEqual(delivered[0][1], [
-            {"type": "workNature", "display": True},
+            {"type": "workNature", "display": True, "professionalCategory": "tms"},
             {"type": "startAndEndTime", "display": True},
         ])
 
@@ -1443,9 +1445,17 @@ class TestPlanLookupTools(unittest.TestCase):
             _request_plan_fields.invoke({
                 "fields": ["workNature"],
                 "work_nature_lookup_attempted": True,
+                "professional": "变电",
             }),
-            [{"type": "workNature", "display": True}],
+            [{"type": "workNature", "display": True, "professionalCategory": "sms"}],
         )
+
+    def test_work_nature_field_requires_known_professional(self):
+        with self.assertRaisesRegex(ValueError, "professional"):
+            _request_plan_fields.invoke({
+                "fields": ["workNature"],
+                "work_nature_lookup_attempted": True,
+            })
 
     def test_plan_area_selection_normalizes_units(self):
         units = [

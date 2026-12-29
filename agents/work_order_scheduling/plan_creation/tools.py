@@ -748,16 +748,23 @@ def _resolve_track_type(
 def _request_plan_fields(
     fields: list[str],
     work_nature_lookup_attempted: bool = False,
+    professional: Literal["输电", "配电", "变电"] | None = None,
 ) -> list[dict[str, Any]]:
-    """缺少作业性质或起止时间时必须调用；生成前端补充组件，禁止仅用文字追问。"""
+    """生成补充组件；追问作业性质时必须传上下文中的中文 professional，工具生成 professionalCategory。"""
     allowed = {"workNature", "startTime", "endTime", "startAndEndTime"}
     result = []
     for field in fields:
         name = str(field or "").strip()
         if name == "workNature" and not work_nature_lookup_attempted:
             continue
-        if name in allowed and {"type": name, "display": True} not in result:
-            result.append({"type": name, "display": True})
+        if name in allowed:
+            item = {"type": name, "display": True}
+            if name == "workNature":
+                if professional is None:
+                    raise ValueError("补充作业性质时必须传入上下文中已确定的 professional（输电、配电或变电）")
+                item["professionalCategory"] = professional_code(professional)
+            if item not in result:
+                result.append(item)
     return result
 
 

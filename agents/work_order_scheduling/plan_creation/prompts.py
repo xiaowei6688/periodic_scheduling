@@ -95,7 +95,9 @@ SYSTEM_PROMPT = """\
    不得只在最终聊天文字中列出缺失字段：
    作业性质使用 workNature，并且必须设置 work_nature_lookup_attempted=true；只缺开始时间使用
    startTime；只缺结束时间使用 endTime；两者都缺使用
-   startAndEndTime。返回对象只允许包含 type 和 display=true，不要自行扩展结构。
+   startAndEndTime。请求 workNature 时必须同时传 professional，使用上下文已确定的中文专业；
+   工具在 workNature 对象中增加 professionalCategory（输电=tms、配电=dms、变电=sms）。
+   日期对象仍只包含 type 和 display=true。专业尚未确定时先追问专业，不得猜测 professionalCategory。
    仅在至少缺少一个上述字段时调用 request_plan_fields；字段齐全时禁止传空数组或调用该工具，直接继续查询
    电压、线路并组装计划。
    仅当用户明确要求固定执行却没给具体日子时，
