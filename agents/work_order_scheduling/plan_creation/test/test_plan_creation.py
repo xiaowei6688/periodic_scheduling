@@ -1107,19 +1107,39 @@ class TestPlanLookupTools(unittest.TestCase):
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_unit_lookup_returns_voltage_tree_area_code(self, get_client):
         get_client.return_value.get.return_value = {"code": 200, "data": [{
-            "id": "2041345667801485313",
-            "areaCode": "100112102106",
-            "areaCodeZh": "HLFWZX",
+            "id": "2041333045106511874",
+            "dictKey": "100112102106",
+            "dictValue": "设备管理部",
         }]}
-        result = get_plan_ownership_units.invoke({"professional": "配电"})
-        self.assertEqual(result, [{
-            "areaCode": "100112102106",
-            "areaCodeZh": "HLFWZX",
-        }])
-        get_client.return_value.get.assert_called_once_with(
-            "/api/main-cycle-server/projectTree/projectCollection",
-            {"professionalCategory": "dms"},
-        )
+        for professional, code in [("输电", "tms_area"), ("配电", "dms_area"), ("变电", "sms_area")]:
+            with self.subTest(professional=professional):
+                get_client.return_value.get.reset_mock()
+                result = get_plan_ownership_units.invoke({"professional": professional})
+                self.assertEqual(result, [{
+                    "areaCode": "100112102106",
+                    "areaCodeZh": "设备管理部",
+                }])
+                get_client.return_value.get.assert_called_once_with(
+                    "/api/zxhc-system/dict-biz/dictionary",
+                    {"code": code},
+                )
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_unit_dictionary_ignores_record_ids_and_incomplete_entries(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": [
+            {"id": "record-only", "dictValue": "缺少单位编码"},
+            {"dictKey": "unit-1", "dictValue": "单位一"},
+            {"dictKey": "unit-1", "dictValue": "单位一"},
+            {"dictKey": "unit-2", "dictValue": ""},
+        ]}
+        self.assertEqual(get_plan_ownership_units.invoke({"professional": "输电"}), [
+            {"areaCode": "unit-1", "areaCodeZh": "单位一"},
+        ])
+
+    @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
+    def test_unit_dictionary_empty_result(self, get_client):
+        get_client.return_value.get.return_value = {"code": 200, "data": []}
+        self.assertEqual(get_plan_ownership_units.invoke({"professional": "变电"}), [])
 
     @patch("agents.work_order_scheduling.plan_creation.tools.get_shared_client")
     def test_route_lookup_uses_route_device_type(self, get_client):

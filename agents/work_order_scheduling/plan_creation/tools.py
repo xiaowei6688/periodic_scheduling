@@ -494,12 +494,23 @@ def _available_plan_lines(
 def get_plan_ownership_units(
     professional: Literal["输电", "配电", "变电"],
 ) -> Any:
-    """查询指定专业可选单位，返回电压树可直接使用的 areaCode 和 areaCodeZh。"""
+    """查询专业单位字典，将 dictKey/ dictValue 转为 areaCode/areaCodeZh；不得使用记录 id。"""
     result = get_shared_client().get(
-        "/api/main-cycle-server/projectTree/projectCollection",
-        {"professionalCategory": professional_code(professional)},
+        "/api/zxhc-system/dict-biz/dictionary",
+        {"code": professional_area_code(professional)},
     )
-    return _project_units(_response_data(result))
+    data = _response_data(result)
+    units: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("dictKey") or "").strip()
+        name = str(item.get("dictValue") or "").strip()
+        if code and name and code not in seen:
+            units.append({"areaCode": code, "areaCodeZh": name})
+            seen.add(code)
+    return units
 
 
 @tool("calculate_plan_calendar_date")
@@ -551,7 +562,7 @@ def _calendar_progress_summary(args: dict[str, Any]) -> str:
 
 @tool("get_plan_projects")
 def get_plan_projects(professional: Literal["输电", "配电", "变电"]) -> Any:
-    """查询指定专业可选单位，仅返回单位 ID 和单位名称。"""
+    """查询指定专业的项目集合，提取项目中的 areaCode 和 areaCodeZh。"""
     result = get_shared_client().get(
         "/api/main-cycle-server/projectTree/projectCollection",
         {"professionalCategory": professional_code(professional)},

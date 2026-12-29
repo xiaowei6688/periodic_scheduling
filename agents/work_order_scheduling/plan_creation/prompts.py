@@ -15,7 +15,9 @@ SYSTEM_PROMPT = """\
 1. 专业按以下口径映射：输电=tms、配电=dms、变电=sms。所有工具的 professional 参数必须
    原样传用户表达的中文专业“输电”“配电”或“变电”，禁止直接传 dms、tms、sms；编码由工具转换。
    用户未说明专业时必须先追问专业，禁止猜测专业或调用 get_plan_voltage_levels。
-2. 用户明确归属单位时调用 get_plan_ownership_units；明确归属项目时调用 get_plan_projects。两个工具均
+2. 用户明确归属单位时调用 get_plan_ownership_units，查询对应专业的 tms_area/dms_area/sms_area 字典；
+   工具将 dictKey（单位ID）映射为 areaCode，将 dictValue（单位名称）映射为 areaCodeZh。
+   用户明确归属项目时调用 get_plan_projects，使用 projectCollection 项目查询接口。两个工具均
    返回 areaCode（电压树使用的业务单位编码）和 areaCodeZh（单位名称）。从接口结果中选择唯一匹配项；
    不得使用单位字典记录的 id/guid 代替 areaCode。没有唯一匹配时向用户列出候选，不得猜测编码。
    已明确单位时，调用 get_plan_voltage_levels 必须把 areaCode 原样传入 dept_code，只能选择该单位下的
