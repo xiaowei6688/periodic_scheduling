@@ -911,9 +911,27 @@ def split_all(payload: dict, ledgers: Optional[Ledgers] = None,
               reference_date: date | datetime | str | None = None
               ) -> tuple[list[dict], list[dict], list[PlanSplitResult]]:
     """只拆当前自然月计划；跨月计划的工单窗口截到当月月底。"""
-    ledgers = ledgers or Ledgers.from_payload(payload)
     reference_date = schedule_reference_date(payload, reference_date)
     month_start, month_end = month_window(reference_date)
+    plan_set = payload.get("planSetInfo") or {}
+    start = plan_set.get("preStartDate") or plan_set.get("cycleStartDate")
+    if start:
+        start_date = datetime.strptime(str(start)[:10], "%Y-%m-%d").date()
+        if start_date > datetime.strptime(month_end[:10], "%Y-%m-%d").date():
+            raise ValueError(
+                f"该计划将于 {start_date:%Y-%m-%d} 开始，超出本月排班范围。\n"
+                "当前周期排班仅安排本月的任务，次月及以后开始的计划将由全业务平台统一调度。"
+                "您可以直接创建计划集，无需在此进行排班。"
+            )
+    end = plan_set.get("preEndDate") or plan_set.get("cycleEndDate")
+    if end:
+        end_date = datetime.strptime(str(end)[:10], "%Y-%m-%d").date()
+        if end_date < datetime.strptime(month_start[:10], "%Y-%m-%d").date():
+            raise ValueError(
+                f"该计划已于 {end_date:%Y-%m-%d} 结束，超出本月排班范围。\n"
+                "当前周期排班仅安排本月的任务，之前月份已结束的计划不进行排班。"
+            )
+    ledgers = ledgers or Ledgers.from_payload(payload)
     active_start = max(month_start, schedule_day_start(reference_date))
     strategies = {s["planStrategyGuid"]: s for s in payload.get("planStrategyList") or []}
     logger.info("拆单开始 计划包=%s 机场=%s", len(strategies), len(ledgers.airports))

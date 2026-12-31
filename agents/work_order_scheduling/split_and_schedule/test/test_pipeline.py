@@ -41,6 +41,72 @@ def raw_order(guid: str) -> dict:
 
 
 class TestPipeline(unittest.TestCase):
+    def test_past_plan_set_stops_before_splitting_or_fetching_orders(self):
+        for start, end, reference in (
+            ("2026-10-01", "2026-10-31 23:59:59", "2026-11-15"),
+            ("2026-12-01", "2026-12-31", "2027-01-01"),
+            ("2025-08-01", "2025-08-15T08:00:00", "2026-11-15"),
+        ):
+            with self.subTest(end=end):
+                payload = load_payload()
+                payload["planSetInfo"]["preStartDate"] = start
+                payload["planSetInfo"]["preEndDate"] = end
+                with patch(
+                    "agents.work_order_scheduling.split_and_schedule.tools."
+                    "split_work_orders.Ledgers.from_payload"
+                ) as ledgers, patch(
+                    "agents.work_order_scheduling.split_and_schedule.service."
+                    "rework_orders.fetch_existing_orders"
+                ) as fetch:
+                    with self.assertRaises(ValueError) as error:
+                        run_pipeline(payload, reference_date=reference)
+                self.assertEqual(str(error.exception), (
+                    f"该计划已于 {end[:10]} 结束，超出本月排班范围。\n"
+                    "当前周期排班仅安排本月的任务，之前月份已结束的计划不进行排班。"
+                ))
+                ledgers.assert_not_called()
+                fetch.assert_not_called()
+
+    def test_current_month_first_day_end_is_allowed(self):
+        payload = load_payload()
+        payload["planSetInfo"]["preStartDate"] = "2026-10-01"
+        payload["planSetInfo"]["preEndDate"] = "2026-11-01 00:00:00"
+        result = run_pipeline(payload, [], reference_date="2026-11-01")
+        self.assertIn(result["entry"], {"normal", "insertRework", "forceInsert"})
+
+    def test_future_plan_set_stops_before_splitting_or_fetching_orders(self):
+        for start, reference in (
+            ("2026-12-01 00:00:00", "2026-11-15"),
+            ("2027-01-01", "2026-12-31"),
+            ("2027-08-15T08:00:00", "2026-11-15"),
+        ):
+            with self.subTest(start=start):
+                payload = load_payload()
+                payload["planSetInfo"]["preStartDate"] = start
+                expected = (
+                    f"该计划将于 {start[:10]} 开始，超出本月排班范围。\n"
+                    "当前周期排班仅安排本月的任务，次月及以后开始的计划将由全业务平台统一调度。"
+                    "您可以直接创建计划集，无需在此进行排班。"
+                )
+                with patch(
+                    "agents.work_order_scheduling.split_and_schedule.tools."
+                    "split_work_orders.Ledgers.from_payload"
+                ) as ledgers, patch(
+                    "agents.work_order_scheduling.split_and_schedule.service."
+                    "rework_orders.fetch_existing_orders"
+                ) as fetch:
+                    with self.assertRaises(ValueError) as error:
+                        run_pipeline(payload, reference_date=reference)
+                self.assertEqual(str(error.exception), expected)
+                ledgers.assert_not_called()
+                fetch.assert_not_called()
+
+    def test_current_month_last_day_is_allowed(self):
+        payload = load_payload()
+        payload["planSetInfo"]["preStartDate"] = "2026-11-30 23:59:59"
+        result = run_pipeline(payload, [], reference_date="2026-11-01")
+        self.assertIn(result["entry"], {"normal", "insertRework", "forceInsert"})
+
     def test_scheduled_guid_uses_actual_start_year(self):
         self.assertEqual(
             _scheduled_guid({

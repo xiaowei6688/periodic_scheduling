@@ -65,6 +65,47 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(result["summary"]["detail_count"], 78)
         self.assertEqual(len(result["orders"]), 16)
 
+    def test_future_plan_set_tools_produce_no_artifacts_or_old_order_queries(self):
+        self.payload["planSetInfo"]["preStartDate"] = "2027-01-01 00:00:00"
+        self.payload["_scheduleReferenceDate"] = "2026-12-31"
+        self._assert_out_of_month_tools_stop("该计划将于 2027-01-01 开始，超出本月排班范围")
+
+    def test_past_plan_set_tools_produce_no_artifacts_or_old_order_queries(self):
+        self.payload["planSetInfo"]["preStartDate"] = "2026-11-01 00:00:00"
+        self.payload["planSetInfo"]["preEndDate"] = "2026-11-30 23:59:59"
+        self.payload["_scheduleReferenceDate"] = "2026-12-01"
+        self._assert_out_of_month_tools_stop("该计划已于 2026-11-30 结束，超出本月排班范围")
+
+    def _assert_out_of_month_tools_stop(self, message):
+        state = MemoryWorkflowStateStore()
+        state.save("test-thread", "work_order_schedule", "future-request", {
+            "payload": self.payload,
+            "enforce_quota": True,
+            "skip_weekdays": None,
+            "holidays": None,
+        })
+        request_tool = bind_workflow_state_store(schedule_work_orders_from_request, state)
+        for tool, arguments in (
+            (split_work_orders, {"payload": self.payload}),
+            (prepare_rework_set, {"payload": self.payload}),
+            (schedule_work_orders, {"payload": self.payload}),
+            (request_tool, {"request_id": "future-request"}),
+        ):
+            with self.subTest(tool=tool.name):
+                store = MemoryArtifactStore()
+                run_id = store.begin_run("test-thread")
+                bound = bind_artifact_store(tool, store, "split_and_schedule")
+                with patch(
+                    "agents.work_order_scheduling.split_and_schedule.tools."
+                    "rework_orders.fetch_existing_orders"
+                ) as fetch:
+                    with self.assertRaisesRegex(ValueError, message):
+                        bound.invoke(arguments, config={"configurable": {
+                            "thread_id": "test-thread", "artifact_run_id": run_id,
+                        }})
+                fetch.assert_not_called()
+                self.assertEqual(store.list("test-thread", run_id=run_id), [])
+
     def test_prepare_and_schedule_offline(self):
         _, pending_artifact, pending = self.invoke_artifact_tool(prepare_rework_set, {
             "payload": self.payload, "existing_rows": [],
